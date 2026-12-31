@@ -773,6 +773,25 @@ class TestRecordLoop:
             proc.wait()
         assert (tmp_path / "chan" / "Title.mkv").exists()
 
+    def test_temporary_error_does_not_end_channel_monitoring(self, recorder, monkeypatch, loop, caplog):
+        """z.B. Speicher kurz nicht eingehängt: der Kanal-Thread starb und kam erst nach einer Config-Änderung wieder."""
+        calls = []
+
+        def ensure(out_dir):
+            calls.append(out_dir)
+            if len(calls) < 3:
+                raise PermissionError("Read-only file system")
+            loop.set()
+
+        monkeypatch.setattr(recorder, "_ensure_channel_dir", ensure)
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: False)
+
+        with caplog.at_level("WARNING"):
+            recorder.record_loop(self.URL, "best", loop)
+
+        assert len(calls) == 3
+        assert caplog.text.count("Read-only file system") == 1
+
 
 class TestStopProcess:
     def test_killed_process_is_reaped(self, recorder):

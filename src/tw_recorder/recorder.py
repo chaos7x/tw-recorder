@@ -613,21 +613,31 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
     cfg = config.load_config()
     last_outer_cfg_hash, _ = config.get_config_hash()
 
+    # Zuletzt gemeldeter Fehler: ein Dauerzustand wird nur einmal geloggt statt bei jedem Poll
+    last_error = None
+
     while not stop_event.is_set():
-        current_outer_cfg_hash, _ = config.get_config_hash()
-        if current_outer_cfg_hash != last_outer_cfg_hash:
-            last_outer_cfg_hash = current_outer_cfg_hash
-            cfg = config.load_config()
+        try:
+            current_outer_cfg_hash, _ = config.get_config_hash()
+            if current_outer_cfg_hash != last_outer_cfg_hash:
+                last_outer_cfg_hash = current_outer_cfg_hash
+                cfg = config.load_config()
 
-        sleep_interval = cfg["sleep_interval"]
-        out_dir = cfg["storage_dir"] / channel
-        _ensure_channel_dir(out_dir)
-        lock_file = out_dir / ".record.lock"
+            sleep_interval = cfg["sleep_interval"]
+            out_dir = cfg["storage_dir"] / channel
+            _ensure_channel_dir(out_dir)
+            lock_file = out_dir / ".record.lock"
 
-        if check_stream_online(url, cfg):
-            if _skip_active(skip_channel, url, cfg):
-                time.sleep(sleep_interval)
-                continue
+            record = check_stream_online(url, cfg) and not _skip_active(skip_channel, url, cfg)
+        except Exception as e:  # noqa: BLE001 - ein Fehler hier (Speicher kurz nicht eingehängt, streamlink fehlt, ...) würde den Überwachungs-Thread beenden; er wird erst bei der nächsten Config-Änderung neu gestartet, der Kanal bliebe bis dahin unbemerkt unüberwacht
+            if str(e) != last_error:
+                last_error = str(e)
+                logger.warning(f"Prüfung für {channel} fehlgeschlagen, versuche es weiter: {e}")
+            stop_event.wait(cfg["sleep_interval"])
+            continue
+
+        if record:
+
 
             lock_fd = None
             if HAS_FCNTL:
