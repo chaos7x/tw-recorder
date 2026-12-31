@@ -431,7 +431,8 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             # Start-Timecode (lokale Zeit wie im Dateinamen, Frames immer 00) - wird
             # z.B. bei "ffmpeg -i x.mkv -c copy x.mov" zur tmcd-Timecode-Spur.
             *(["-timecode", f"{dt_obj:%H:%M:%S}:00"] if start_utc else []),
-            "-map", "0:v",
+            "-map", "0:v?",  # optional: Qualität "audio_only" hat keine Videospur
+
             "-map", "0:a?",
             "-c", "copy",
             # MOV/MP4 verwerfen sonst eigene Tags wie RECORDING_START und PURL

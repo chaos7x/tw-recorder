@@ -12,8 +12,10 @@ fälschlich im Titel. Die Kategorie wird jetzt in eckigen Klammern kodiert
 """
 
 import os
+import shutil
 import stat
 import subprocess
+
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -546,6 +548,18 @@ class TestRemuxRecording:
         results = sorted(tmp_path.iterdir())
         assert {p.suffix for p in results} == {".mkv"}
         assert {p.read_bytes() for p in results} == {b"first", b"second"}
+
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg nicht installiert")
+    def test_audio_only_recording_with_real_ffmpeg(self, recorder, tmp_path):
+        """Twitch-Qualität audio_only: ohne Videospur brach ffmpeg an "-map 0:v" ab."""
+        ts_file = tmp_path / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine", "-t", "1",
+                        "-c:a", "aac", str(ts_file)], check=True)
+
+        recorder._remux_recording(tmp_path, "chan", self._cfg())
+
+        assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
 
 
 class TestMonitorRecording:
