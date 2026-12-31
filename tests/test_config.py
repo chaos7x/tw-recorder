@@ -93,7 +93,43 @@ class TestLoadConfig:
         assert cfg["storage_dir"] == Path("/srv/media-pipeline/recordings")
         assert cfg["sleep_interval"] == 15
 
+    @pytest.mark.parametrize(("section", "line", "key", "expected"), [
+        ("general", "sleep_interval = 15s", "sleep_interval", 15),
+        ("general", "sleep_interval = 0", "sleep_interval", 15),
+        ("general", "sleep_interval = -5", "sleep_interval", 15),
+        ("general", "sleep_interval", "sleep_interval", 15),
+        ("general", "storage_dir =", "storage_dir", Path("/srv/media-pipeline/recordings")),
+        ("general", "storage_dir", "storage_dir", Path("/srv/media-pipeline/recordings")),
+        ("general", "filename_pattern =", "filename_pattern", "{time:%Y-%m-%d_%H-%M}_{channel}_{title}.mkv"),
+        ("general", "log_file", "log_file", ""),
+        ("twitch", "client_id", "client_id", ""),
+        ("twitch", "user_token", "user_token", ""),
+        ("streamlink", "retry = viel", "streamlink_retry", 30),
+        ("streamlink", "title_check_interval = 1,5", "title_check_interval", 90),
+        ("streamlink", "use_ionice = ja", "use_ionice", True),
+        ("streamlink", "webbrowser", "webbrowser", False),
+        ("streamlink", "loglevel =", "streamlink_loglevel", "info"),
+    ])
+    def test_invalid_or_empty_value_uses_default_instead_of_crashing(
+        self, config, tmp_path, monkeypatch, section, line, key, expected
+    ):
+        """load_config() läuft auch beim Hot-Reload: ein Tippfehler beendete den Dämon samt laufender Aufnahmen."""
+        main_conf = _write_main_config(tmp_path, f"[{section}]\n{line}\n")
+        monkeypatch.setattr(config, "CONFIG_FILE", main_conf)
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "missing-dir")
+
+        assert config.load_config()[key] == expected
+
+    def test_empty_env_value_uses_default(self, config, tmp_path, monkeypatch):
+        """SLEEP_INTERVAL= in einer .env"""
+        monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "missing.conf")
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "missing-dir")
+        monkeypatch.setenv("SLEEP_INTERVAL", "")
+
+        assert config.load_config()["sleep_interval"] == 15
+
     def test_conf_d_overrides_main_config(self, config, tmp_path, monkeypatch):
+
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
         main_conf = _write_main_config(tmp_path, "[general]\nsleep_interval = 15\n")

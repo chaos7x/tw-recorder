@@ -162,6 +162,42 @@ def get_config_hash() -> tuple[str, dict]:
     return combined.hexdigest(), state
 
 
+def _get_value(parser, section: str, key: str, env_name: str, default: str) -> str:
+    """Config-Datei -> Env-Var -> default; ein leerer Eintrag zählt jeweils als nicht gesetzt."""
+    value = parser.get(section, key, fallback=None)
+    return (value or "").strip() or os.getenv(env_name, "").strip() or default
+
+
+def _get_int(parser, section: str, key: str, env_name: str, default: int, minimum: int = 0) -> int:
+    """
+    Wie _get_value() für Ganzzahlen. Ein ungültiger Wert ergibt eine Warnung
+    und den Standardwert statt einer Exception: load_config() läuft auch beim
+    Hot-Reload, ein Tippfehler ("15s") würde sonst mitten in laufenden
+    Aufnahmen den ganzen Dämon beenden.
+    """
+    raw = _get_value(parser, section, key, env_name, str(default))
+    try:
+        value = int(raw)
+        if value >= minimum:
+            return value
+    except ValueError:
+        pass
+    logger.warning(f"Ungültiger Wert für {key} ({env_name}): {raw!r} - nutze {default}.")
+    return default
+
+
+def _get_bool(parser, section: str, key: str, env_name: str, default: str) -> bool:
+    """Boolean aus Config-Datei bzw. Env-Var, bei ungültigem Wert Warnung statt Exception (siehe _get_int())."""
+    env_value = os.getenv(env_name, default).lower() == "true"
+    raw = (parser.get(section, key, fallback=None) or "").strip()
+    if not raw:
+        return env_value
+    if raw.lower() not in parser.BOOLEAN_STATES:
+        logger.warning(f"Ungültiger Wert für {key}: {raw!r} (erlaubt: true/false) - nutze {str(env_value).lower()}.")
+        return env_value
+    return parser.BOOLEAN_STATES[raw.lower()]
+
+
 def load_config():
     """Liest die INI-Konfigurationsdatei und ein conf.d-Verzeichnis ein mit Fallback auf Environment Variables."""
     config = configparser.ConfigParser(
@@ -205,51 +241,44 @@ def load_config():
             logger.warning(f"Fehler beim Lesen von {f}: {e}")
 
     # General / Output Settings
-    storage_dir = Path(config.get("general", "storage_dir", fallback=os.getenv("STORAGE_DIR", str(STORAGE_DIR))))
-    sleep_interval = int(config.get("general", "sleep_interval", fallback=os.getenv("SLEEP_INTERVAL", "15")))
-    filename_pattern = config.get("general", "filename_pattern", fallback=os.getenv("OUTPUT_FILENAME_PATTERN", "{time:%Y-%m-%d_%H-%M}_{channel}_{title}.mkv"))
-    log_file = config.get("general", "log_file", fallback=os.getenv("LOG_FILE", "")).strip()
+    storage_dir = Path(_get_value(config, "general", "storage_dir", "STORAGE_DIR", str(STORAGE_DIR)))
+    sleep_interval = _get_int(config, "general", "sleep_interval", "SLEEP_INTERVAL", 15, minimum=1)
+    filename_pattern = _get_value(config, "general", "filename_pattern", "OUTPUT_FILENAME_PATTERN", "{time:%Y-%m-%d_%H-%M}_{channel}_{title}.mkv")
+    log_file = _get_value(config, "general", "log_file", "LOG_FILE", "")
 
     # Twitch Credentials - Fallback-Reihenfolge: Config-Datei -> TWITCH_CREDENTIALS_FILE
     # (siehe _load_twitch_credentials_file()) -> Env-Var direkt.
+    # Ein Eintrag ohne "=" liefert None (allow_no_value), daher "or ''".
     credential_env = _load_twitch_credentials_file()
-    client_id = config.get(
+    client_id = (config.get(
         "twitch", "client_id",
         fallback=credential_env.get("CLIENT_ID") or os.getenv("CLIENT_ID", os.getenv("TWITCH_CLIENT_ID", ""))
-    ).strip()
-    client_secret = config.get(
+    ) or "").strip()
+    client_secret = (config.get(
         "twitch", "client_secret",
         fallback=credential_env.get("CLIENT_SECRET") or os.getenv("CLIENT_SECRET", os.getenv("TWITCH_CLIENT_SECRET", ""))
-    ).strip()
-    user_token = config.get(
+    ) or "").strip()
+    user_token = (config.get(
         "twitch", "user_token",
         fallback=credential_env.get("TWITCH_USER_TOKEN") or os.getenv("TWITCH_USER_TOKEN", "")
-    ).replace("oauth:", "").strip()
+    ) or "").replace("oauth:", "").strip()
 
     # Streamlink Defaults
-    default_quality = config.get("streamlink", "stream_quality", fallback=os.getenv("STREAM_QUALITY", "best"))
-    streamlink_loglevel = config.get("streamlink", "loglevel", fallback=os.getenv("STREAMLINK_LOGLEVEL", "info"))
-    streamlink_retry = int(config.get("streamlink", "retry", fallback=os.getenv("STREAMLINK_RETRY", "30")))
-    webbrowser_enabled = config.getboolean("streamlink", "webbrowser", fallback=os.getenv("STREAMLINK_WEBBROWSER", "false").lower() == "true")
+    default_quality = _get_value(config, "streamlink", "stream_quality", "STREAM_QUALITY", "best")
+    streamlink_loglevel = _get_value(config, "streamlink", "loglevel", "STREAMLINK_LOGLEVEL", "info")
+    streamlink_retry = _get_int(config, "streamlink", "retry", "STREAMLINK_RETRY", 30)
+    webbrowser_enabled = _get_bool(config, "streamlink", "webbrowser", "STREAMLINK_WEBBROWSER", "false")
 
     # Split der Aufnahme bei Titel-/Kategorieänderung (nur mit Twitch API möglich)
-    split_on_title_change = config.getboolean(
-        "streamlink", "split_on_title_change",
-        fallback=os.getenv("SPLIT_ON_TITLE_CHANGE", "false").lower() == "true"
-    )
-    title_check_interval = int(config.get(
-        "streamlink", "title_check_interval",
-        fallback=os.getenv("TITLE_CHECK_INTERVAL", "90")
-    ))
+    split_on_title_change = _get_bool(config, "streamlink", "split_on_title_change", "SPLIT_ON_TITLE_CHANGE", "false")
+    title_check_interval = _get_int(config, "streamlink", "title_check_interval", "TITLE_CHECK_INTERVAL", 90)
 
     # ionice für den FFmpeg-Remux nutzen (Idle-I/O-Klasse), damit der Remux
     # laufende Aufnahmen auf HDDs nicht ausbremst (nur relevant bei mehreren
     # gleichzeitigen Kanälen). Wird automatisch ignoriert, falls ionice nicht
     # installiert ist (z.B. auf Nicht-Linux-Systemen).
-    use_ionice = config.getboolean(
-        "streamlink", "use_ionice",
-        fallback=os.getenv("USE_IONICE", "true").lower() == "true"
-    )
+    use_ionice = _get_bool(config, "streamlink", "use_ionice", "USE_IONICE", "true")
+
 
     return {
         "storage_dir": storage_dir,
