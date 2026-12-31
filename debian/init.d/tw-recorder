@@ -32,19 +32,23 @@ do_start() {
     # Symlink unterschieben - anders als unter festem Namen im gemeinsamen /tmp.
     # Bleibt bei stop/restart bewusst stehen (erst ein Reboot leert es):
     # darin liegen die Skip-Marker von `tw-recorder --skip KANAL`.
-    install -d -o "$RUN_AS" -g "$RUN_AS" -m 0755 "/run/$NAME"
+    install -d -o "$RUN_AS" -g "$RUN_AS" -m 0755 "/run/$NAME" || return 2
     # --background: tw-recorder daemonisiert sich nicht selbst (laeuft im
     # Vordergrund, wie unter systemd Type=simple) - start-stop-daemon
     # uebernimmt das Forken. --chuid ruft initgroups() fuer RUN_AS auf,
     # wodurch auch die media-pipeline-Zusatzgruppe (siehe postinst.sh)
     # greift, genau wie SupplementaryGroups= in tw-recorder.service.
+    # --startas statt --exec: --exec vergleicht zusaetzlich /proc/PID/exe, das
+    # ist bei einem Python-Skript aber der Interpreter - ein laufender Dienst
+    # wurde so nie erkannt und ein zweiter gestartet. Erkannt wird er jetzt an
+    # PID-Datei und Dienstuser.
     start-stop-daemon --start --quiet --background --make-pidfile \
-        --pidfile "$PIDFILE" --chuid "$RUN_AS:$RUN_AS" \
-        --exec "$DAEMON" --test > /dev/null \
+        --pidfile "$PIDFILE" --user "$RUN_AS" --chuid "$RUN_AS:$RUN_AS" \
+        --startas "$DAEMON" --test > /dev/null \
         || return 1
     start-stop-daemon --start --quiet --background --make-pidfile \
-        --pidfile "$PIDFILE" --chuid "$RUN_AS:$RUN_AS" \
-        --exec "$DAEMON" -- $DAEMON_ARGS \
+        --pidfile "$PIDFILE" --user "$RUN_AS" --chuid "$RUN_AS:$RUN_AS" \
+        --startas "$DAEMON" -- $DAEMON_ARGS \
         || return 2
 }
 
@@ -52,28 +56,39 @@ do_stop() {
     # --retry=TERM/10/KILL/5: erst SIGTERM (der Daemon beendet laufende
     # Aufnahmen sauber, siehe daemon.py:shutdown_handler), erst nach 10s
     # Wartezeit ohne Erfolg SIGKILL als letzter Ausweg.
-    start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "$PIDFILE"
-    RETVAL="$?"
+    RETVAL=0
+    start-stop-daemon --stop --quiet --retry=TERM/10/KILL/5 --pidfile "$PIDFILE" || RETVAL="$?"
     rm -f "$PIDFILE"
     return "$RETVAL"
+}
+
+# Rueckgabe 1 heisst "lief schon" bzw. "lief nicht" und ist kein Fehler. Das
+# "|| RC=" ist wegen set -e noetig, sonst endet das Skript an dieser Stelle.
+run_step() {
+    RC=0
+    "$1" || RC="$?"
+    [ "$RC" -ne 1 ] || RC=0
+    return "$RC"
 }
 
 case "$1" in
   start)
     log_daemon_msg "Starting $NAME" "$NAME"
-    do_start
-    log_end_msg $?
+    RESULT=0
+    run_step do_start || RESULT="$?"
+    log_end_msg "$RESULT"
     ;;
   stop)
     log_daemon_msg "Stopping $NAME" "$NAME"
-    do_stop
-    log_end_msg $?
+    RESULT=0
+    run_step do_stop || RESULT="$?"
+    log_end_msg "$RESULT"
     ;;
   restart|force-reload)
     log_daemon_msg "Restarting $NAME" "$NAME"
-    do_stop
-    do_start
-    log_end_msg $?
+    RESULT=0
+    { run_step do_stop && run_step do_start; } || RESULT="$?"
+    log_end_msg "$RESULT"
     ;;
   status)
     status_of_proc -p "$PIDFILE" "$DAEMON" "$NAME"

@@ -8,7 +8,7 @@ import time
 
 from tw_recorder import config, skip
 from tw_recorder.healthcheck import write_heartbeat
-from tw_recorder.recorder import record_loop
+from tw_recorder.recorder import channel_quality, record_loop
 
 logger = logging.getLogger(__name__)
 
@@ -19,10 +19,11 @@ LAST_CONFIG_HASH = ""
 LAST_FILES_STATE = {}
 
 
-def parse_streamers():
+def parse_streamers(cfg: dict | None = None):
     """Liest die Kanäle aus der [channels] Sektion der INI-Datei."""
     streamers = {}
-    cfg = config.load_config()
+    if cfg is None:
+        cfg = config.load_config()
     config_obj = cfg["config_obj"]
 
     if config_obj.has_section("channels"):
@@ -32,7 +33,7 @@ def parse_streamers():
             # "channelname" statt "channelname = best") - allow_no_value=True
             # lässt das als gültige Syntax durch, .strip() auf None würde
             # sonst mit AttributeError den ganzen Dämon abstürzen lassen.
-            quality = (quality or "").strip() or "best"
+            quality = (quality or "").strip() or cfg["default_quality"]
 
             # Bereinige sämtliche gängigen Twitch-Präfixe (inkl. www)
             clean_input = raw_url
@@ -58,25 +59,37 @@ def parse_streamers():
 
 
 def sync_processes():
-    current_streamers = parse_streamers()
+    cfg = config.load_config()
+    current_streamers = parse_streamers(cfg)
     logger.info(f"{len(current_streamers)} Streamer in Config gefunden.")
 
     # 1. Entfernte Streamer stoppen
     for url in list(running_threads.keys()):
         if url not in current_streamers:
             channel = url.rstrip("/").split("/")[-1]
+            if cfg["read_errors"]:
+                # Eine Datei war nicht (ganz) lesbar: der Kanal fehlt evtl. nur
+                # deshalb. Laufende Aufnahmen dafür nicht abbrechen - ist die
+                # Datei repariert, ändert sich ihr Hash und es wird neu geprüft.
+                logger.warning(f"{channel} fehlt nach einem Lesefehler in der Config - Überwachung läuft weiter.")
+                continue
+
             logger.info(f"Stoppe Überwachung für Kanal: {channel}")
             thread, stop_event = running_threads.pop(url)
             stop_event.set()
 
     # 2. Neue Streamer starten (laufende Threads nicht verdoppeln)
     for url, quality in current_streamers.items():
+        channel = url.rstrip("/").split("/")[-1]
+        old_quality = channel_quality.get(url)
+        channel_quality[url] = quality
         if url in running_threads:
             thread, stop_event = running_threads[url]
             if thread.is_alive():
+                if quality != old_quality:
+                    logger.info(f"Qualität für {channel} geändert: {old_quality} -> {quality} (ab der nächsten Aufnahme).")
                 continue
 
-        channel = url.rstrip("/").split("/")[-1]
         logger.info(f"Starte Überwachung für Kanal: {channel}")
         stop_event = threading.Event()
         thread = threading.Thread(

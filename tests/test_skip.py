@@ -79,7 +79,20 @@ class TestShouldSkip:
 
         assert skip.should_skip("chan", "1") is True
 
-    def test_symlink_marker_is_ignored(self, skip, skip_dir, tmp_path):
+    def test_unreadable_marker_counts_as_skip(self, skip, skip_dir, monkeypatch):
+        """is_requested() sah den Marker, read_marker() nicht: Aufnahme startete und stoppte endlos."""
+        skip.ensure_skip_dir()
+        skip.write_marker("chan")
+
+        def denied(*args, **kwargs):
+            raise PermissionError("Permission denied")
+
+        monkeypatch.setattr(skip.os, "open", denied)
+        assert skip.is_requested("chan") is True
+        assert skip.should_skip("chan", None) is True
+
+    def test_symlink_marker_is_ignored(
+self, skip, skip_dir, tmp_path):
         skip.ensure_skip_dir()
         target = tmp_path / "t.json"
         target.write_text("{}")

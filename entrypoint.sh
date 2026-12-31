@@ -1,7 +1,9 @@
 #!/bin/sh
 
 # Prüfen, ob ein gültiger Systembefehl oder absoluter Pfad als erstes Argument übergeben wurde
-if [ "$#" -gt 0 ] && ( [ -x "$1" ] || command -v "$1" >/dev/null 2>&1 ); then
+# (Optionen wie -v ausgenommen: "command -v -v" meldet Erfolg, der Container
+# versuchte dann ein Programm namens "-v" zu starten)
+if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ] && ( [ -x "$1" ] || command -v "$1" >/dev/null 2>&1 ); then
     exec "$@"
 fi
 
