@@ -881,8 +881,18 @@ class TestRecordLoop:
 
         assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]
 
+    def test_leftover_with_mtime_in_the_future_is_recovered(self, recorder, tmp_path, monkeypatch, loop):
+        """Uhr ging bei der Aufnahme vor: die .ts blieb liegen, bis die Uhr das Datum erreicht."""
+        self._leftover(tmp_path, age=-86400)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, 'echo mkv > "$out"\n')
+
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+
+        assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]
+
     @pytest.mark.parametrize("kwargs", [
         {"age": 10},                    # könnte noch geschrieben werden
+        {"age": -10},                   # ebenso, Uhr minimal zurückgestellt
         {"name": "eigenes-video.ts"},   # keine Aufnahme von tw-recorder
         {"data": b""},
     ])
