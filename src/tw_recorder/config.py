@@ -67,7 +67,11 @@ SKIP_DIR = Path(os.getenv("SKIP_DIR", str(
 )))
 # Wie alt die Heartbeat-Datei maximal sein darf, bevor --healthcheck als
 # "unhealthy" gilt. Grosszügig über dem run_daemon()-Zyklus (5s) bemessen.
-HEALTH_STALE_SECONDS = int(os.getenv("HEALTH_STALE_SECONDS", "60"))
+try:
+    HEALTH_STALE_SECONDS = int(os.getenv("HEALTH_STALE_SECONDS", "60"))
+except ValueError:
+    logger.warning("Ungültiger Wert für HEALTH_STALE_SECONDS - nutze 60.")
+    HEALTH_STALE_SECONDS = 60
 
 
 _conf_d_warned = False
@@ -123,10 +127,11 @@ def _load_twitch_credentials_file() -> dict:
 
     try:
         lines = Path(cred_path).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return {}
 
     result = {}
+
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:

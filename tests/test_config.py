@@ -3,7 +3,10 @@ Tests für get_config_files_state, get_config_hash, load_config (config.py),
 parse_streamers (daemon.py) und streamlink_extra_args (config.py).
 """
 
+import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -223,7 +226,15 @@ class TestLoadTwitchCredentialsFile:
         monkeypatch.setenv("TWITCH_CREDENTIALS_FILE", str(tmp_path / "nope"))
         assert config._load_twitch_credentials_file() == {}
 
-    def test_parses_key_value_pairs_with_quotes_stripped(self, config, monkeypatch, tmp_path):
+    def test_empty_dict_if_file_is_not_text(self, config, monkeypatch, tmp_path):
+        """z.B. versehentlich eine Binärdatei angegeben - UnicodeDecodeError beendete den Dämon."""
+        cred_file = tmp_path / "twitch-secrets"
+        cred_file.write_bytes(b"CLIENT_ID=\xff\xfe")
+        monkeypatch.setenv("TWITCH_CREDENTIALS_FILE", str(cred_file))
+        assert config._load_twitch_credentials_file() == {}
+
+    def test_parses_key_value_pairs_with_quotes_stripped(
+self, config, monkeypatch, tmp_path):
         cred_file = tmp_path / "twitch-secrets"
         cred_file.write_text(
             'CLIENT_ID="my_client_id"\nCLIENT_SECRET="my_secret"\nTWITCH_USER_TOKEN=my_token\n',
@@ -522,3 +533,12 @@ class TestConfDFiles:
         monkeypatch.setattr(config, "CONF_D_DIR", conf_d)
 
         assert [f.name for f in config._conf_d_files()] == ["a.conf", "b.conf"]
+
+
+@pytest.mark.parametrize("value", ["", "60s"])
+def test_invalid_health_stale_seconds_does_not_break_start(value):
+    """Der Wert wird beim Import gelesen: ein Tippfehler verhinderte jeden Aufruf, auch --version."""
+    env = os.environ | {"HEALTH_STALE_SECONDS": value, "PYTHONPATH": str(Path(__file__).parent.parent / "src")}
+    result = subprocess.run([sys.executable, "-c", "from tw_recorder import config; print(config.HEALTH_STALE_SECONDS)"],
+                            env=env, capture_output=True, text=True, check=False)
+    assert result.stdout.strip() == "60"
