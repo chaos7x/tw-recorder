@@ -19,10 +19,11 @@ LAST_CONFIG_HASH = ""
 LAST_FILES_STATE = {}
 
 
-def parse_streamers():
+def parse_streamers(cfg: dict | None = None):
     """Liest die Kanäle aus der [channels] Sektion der INI-Datei."""
     streamers = {}
-    cfg = config.load_config()
+    if cfg is None:
+        cfg = config.load_config()
     config_obj = cfg["config_obj"]
 
     if config_obj.has_section("channels"):
@@ -58,13 +59,21 @@ def parse_streamers():
 
 
 def sync_processes():
-    current_streamers = parse_streamers()
+    cfg = config.load_config()
+    current_streamers = parse_streamers(cfg)
     logger.info(f"{len(current_streamers)} Streamer in Config gefunden.")
 
     # 1. Entfernte Streamer stoppen
     for url in list(running_threads.keys()):
         if url not in current_streamers:
             channel = url.rstrip("/").split("/")[-1]
+            if cfg["read_errors"]:
+                # Eine Datei war nicht (ganz) lesbar: der Kanal fehlt evtl. nur
+                # deshalb. Laufende Aufnahmen dafür nicht abbrechen - ist die
+                # Datei repariert, ändert sich ihr Hash und es wird neu geprüft.
+                logger.warning(f"{channel} fehlt nach einem Lesefehler in der Config - Überwachung läuft weiter.")
+                continue
+
             logger.info(f"Stoppe Überwachung für Kanal: {channel}")
             thread, stop_event = running_threads.pop(url)
             stop_event.set()

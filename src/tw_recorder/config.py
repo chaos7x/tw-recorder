@@ -238,11 +238,13 @@ def load_config():
     # except unten würde so einen Fall nie sehen, die Datei würde ohne jede
     # Warnung einfach ignoriert. Mit dem eigenen open() landet ein
     # Berechtigungsfehler dagegen in unserem eigenen except.
+    read_errors = False
     for f in config_files:
         try:
             with open(f, encoding="utf-8") as fp:
                 config.read_file(fp, source=str(f))
         except (OSError, configparser.Error, UnicodeDecodeError) as e:
+            read_errors = True
             logger.warning(f"Fehler beim Lesen von {f}: {e}")
 
     # General / Output Settings
@@ -300,7 +302,10 @@ def load_config():
         "split_on_title_change": split_on_title_change,
         "title_check_interval": title_check_interval,
         "use_ionice": use_ionice,
+        # True: mindestens eine Datei war nicht (ganz) lesbar, Einträge können fehlen
+        "read_errors": read_errors,
         "config_obj": config
+
     }
 
 
