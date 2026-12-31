@@ -7,9 +7,12 @@ Die globalen Token-/Verfügbarkeits-Variablen werden durch die autouse-Fixture
 reset_twitch_globals in conftest.py vor jedem Test zurückgesetzt.
 """
 
+import http.client
 import json
-
+import subprocess
 import urllib.error
+
+import pytest
 
 
 class FakeHTTPResponse:
@@ -305,3 +308,57 @@ class TestGetStreamInfo:
         twitch_api.get_stream_info("https://twitch.tv/foo bar&baz", TWITCH_CFG)
 
         assert "user_login=foo%20bar%26baz" in captured["url"]
+
+
+class BrokenResponse:
+    """Antwort, die beim Lesen abbricht (Exception) oder unerwarteten Inhalt liefert (bytes)."""
+
+    def __init__(self, content):
+        self.content = content
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        if isinstance(self.content, Exception):
+            raise self.content
+        return self.content
+
+
+@pytest.mark.parametrize("content", [
+    http.client.IncompleteRead(b'{"data"'),  # Verbindung mitten in der Antwort getrennt
+    b"\xff\xfe",
+    b'{"data": null}',
+    b"[]",
+    b'{"data": ["x"]}',
+], ids=["IncompleteRead", "kein-UTF-8", "data-null", "Liste", "falscher-Eintrag"])
+class TestBrokenResponses:
+    """
+    Solche Antworten warfen Exceptions bis in record_loop(): der Kanal-Thread
+    starb, bei der Titelabfrage mitten in einer laufenden Aufnahme.
+    """
+
+    CFG = {"client_id": "id", "client_secret": "secret", "user_token": "", "webbrowser": True}
+
+    def _patch(self, twitch_api, monkeypatch, content):
+        monkeypatch.setattr(twitch_api.urllib.request, "urlopen", lambda *a, **k: BrokenResponse(content))
+
+    def test_stream_info_reports_nothing_online(self, twitch_api, monkeypatch, content):
+        monkeypatch.setattr(twitch_api, "get_app_access_token", lambda *a, **k: "token")
+        self._patch(twitch_api, monkeypatch, content)
+        info = twitch_api.get_stream_info("https://twitch.tv/chan", self.CFG)
+        assert info is None or info["online"] is False
+
+
+    def test_online_check_uses_streamlink_fallback(self, twitch_api, monkeypatch, content):
+        monkeypatch.setattr(twitch_api, "get_app_access_token", lambda *a, **k: "token")
+        self._patch(twitch_api, monkeypatch, content)
+        monkeypatch.setattr(twitch_api.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+        assert twitch_api.check_stream_online("https://twitch.tv/chan", self.CFG) is True
+
+    def test_token_request_returns_none(self, twitch_api, monkeypatch, content):
+        self._patch(twitch_api, monkeypatch, content)
+        assert twitch_api.get_app_access_token("id", "secret") is None
