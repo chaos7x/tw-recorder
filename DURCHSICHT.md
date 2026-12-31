@@ -3,7 +3,8 @@
 Suche nach normalen Fehlern (falsche Ergebnisse, Datenverlust, fehlende
 Fehlerbehandlung, offene Dateien, Sonderfälle). Keine Stil-Kritik, kein Umbau.
 Fehler in Abhängigkeiten (streamlink, ffmpeg) sind nicht Teil der Durchsicht.
-Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert.
+Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert
+(Ausnahme: `KillMode` in der systemd-Unit, nur von Hand nachgestellt).
 
 ## Teile
 
@@ -41,8 +42,7 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert.
 - `--skip ""` endete mit Exit-Code 0. Ungültiges `HEALTH_STALE_SECONDS` und binäre Credentials-Datei stürzten ab.
 - init.d: zweites `start` startete einen zweiten Dämon, `restart` bei gestopptem Dienst startete nichts.
 - systemd-Unit: ein Dienst-Stopp brach auch einen fast fertigen Remux ab, weil das Signal an alle Prozesse ging. Jetzt `KillMode=mixed`.
-- `docker run IMAGE -v`
- startete statt tw-recorder ein Programm namens `-v` (`entrypoint.sh`).
+- `docker run IMAGE -v` startete statt tw-recorder ein Programm namens `-v` (`entrypoint.sh`).
 
 ## Verdacht / offen (nicht geändert)
 

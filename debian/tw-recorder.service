@@ -18,7 +18,6 @@ RestartSec=5
 # beendet systemd per SIGKILL; die .ts wird dann spaeter nachgeholt.
 KillMode=mixed
 
-
 # --- Hardening ---
 # ReadWritePaths deckt genau das ab, was der Daemon tatsaechlich beschreibt:
 # /srv/media-pipeline (STORAGE_DIR inkl. .record.lock-Dateien) und
