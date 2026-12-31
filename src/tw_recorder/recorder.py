@@ -367,8 +367,9 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             dt_obj = datetime.now(UTC)
             start_utc = None
 
+        filename_pattern = cfg["filename_pattern"]
         try:
-            target_filename = cfg["filename_pattern"].format(
+            target_filename = filename_pattern.format(
                 time=dt_obj,
                 channel=parsed_channel,
                 author=parsed_channel,  # Alias für Streamlink-Kompatibilität
@@ -377,12 +378,16 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             )
         except (KeyError, ValueError) as e:
             logger.warning(f"Fehler beim Formatieren von filename_pattern ({e}). Nutze Fallback-Name.")
+            filename_pattern = ".mkv"
             target_filename = f"{date_str}_{time_str}_{parsed_channel}_{category}_{safe_title}.mkv"
 
-        # Falls das Pattern keine Endung hat, erzwinge .mkv
+
+        # Falls das Pattern keine Endung hat, erzwinge .mkv. Geprüft wird das
+        # Pattern, nicht der fertige Name: ein Punkt im Titel ("Rank 1. Los
+        # gehts") zählte sonst als Endung, und ffmpeg kennt dafür kein Format.
+        if not re.search(r"\.[A-Za-z0-9]+$", filename_pattern):
+            target_filename += ".mkv"
         final_target_path = out_dir / target_filename
-        if not final_target_path.suffix:
-            final_target_path = final_target_path.with_suffix(".mkv")
         final_target_path = _unique_target_path(final_target_path)
 
 

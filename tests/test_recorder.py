@@ -521,7 +521,19 @@ class TestRemuxRecording:
         assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
 
 
+    @pytest.mark.parametrize("title", ["Rank 1. Los gehts", "Patch v1.2", "Hallo...", "ohne Punkt"])
+    def test_dot_in_title_is_not_taken_for_the_extension(self, recorder, tmp_path, monkeypatch, title):
+        """Pattern ohne Endung (so im README): ein Punkt im Titel ergab ein für ffmpeg unbekanntes Format."""
+        (tmp_path / f"2026-09-23_20-00-00_chan_[Gaming]_{title}.ts").write_bytes(b"data")
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        recorder._remux_recording(tmp_path, "chan", {"filename_pattern": "{channel}_{title}", "use_ionice": False})
+
+        assert [p.name for p in tmp_path.iterdir()] == [f"chan_{title.replace(' ', '_')}.mkv"]
+
+
 class TestMonitorRecording:
+
     class FakeProc:
         def __init__(self):
             self.terminated = False
