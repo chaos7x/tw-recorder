@@ -111,6 +111,22 @@ def _parse_recorded_filename(full_stem: str, channel: str) -> tuple[str, str, st
     return date_str, time_str, parsed_channel, category, full_title
 
 
+def _unique_target_path(target):
+    """
+    Freier Zielpfad; existiert target schon, wird wie in yt-upload
+    ein Zähler angehängt ("name_1.mkv"). Nötig, weil ffmpeg eine vorhandene
+    Datei ohne -y nicht überschreibt, sich ab Version 6 dabei aber mit
+    Exit-Code 0 beendet - die .ts würde dann als "erfolgreich remuxed"
+    gelöscht, obwohl nichts geschrieben wurde.
+    """
+    candidate = target
+    counter = 1
+    while os.path.lexists(candidate):
+        candidate = target.with_name(f"{target.stem}_{counter}{target.suffix}")
+        counter += 1
+    return candidate
+
+
 def _write_xattrs(path, attrs: dict[str, str]) -> None:
     """
     Setzt dieselben Extended Attributes (Namensschema: dublincore/xdg), die
@@ -362,6 +378,8 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
         final_target_path = out_dir / target_filename
         if not final_target_path.suffix:
             final_target_path = final_target_path.with_suffix(".mkv")
+        final_target_path = _unique_target_path(final_target_path)
+
 
         meta_date_compact = date_str.replace("-", "") if date_str else "00000000"
         # Aufnahmestart mit Uhrzeit (wird in MKV zu DateUTC; yt-upload liest es als

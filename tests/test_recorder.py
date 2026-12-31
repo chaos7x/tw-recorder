@@ -466,6 +466,32 @@ class TestRemuxRecording:
         assert ts_file.exists()
 
 
+    def test_existing_target_is_not_overwritten_and_ts_not_lost(self, recorder, tmp_path, monkeypatch):
+        """
+        Zwei Aufnahmen mit gleichem Zielnamen (z.B. Abbruch + Neustart in derselben
+        Minute): ffmpeg >= 6 schreibt dann nichts, endet aber mit 0 - die zweite
+        .ts wurde gelöscht, ohne dass es eine Kopie gab.
+        """
+        first = tmp_path / "2026-09-23_chan_Gaming_Title.mkv"
+        first.write_bytes(b"first")
+        (tmp_path / "2026-09-23_20-00-40_chan_[Gaming]_Title.ts").write_bytes(b"second")
+
+        class FakeCompleted:
+            returncode = 0
+
+        def fake_ffmpeg(cmd, check):
+            if "-y" in cmd or not os.path.exists(cmd[-1]):
+                Path(cmd[-1]).write_bytes(Path(cmd[cmd.index("-i") + 1]).read_bytes())
+            return FakeCompleted()
+
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg)
+
+        recorder._remux_recording(tmp_path, "chan", self._cfg())
+
+        assert first.read_bytes() == b"first"
+        assert (tmp_path / "2026-09-23_chan_Gaming_Title_1.mkv").read_bytes() == b"second"
+
+
 class TestMonitorRecording:
     class FakeProc:
         def __init__(self):
