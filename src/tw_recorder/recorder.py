@@ -1,8 +1,10 @@
 """Kern der Aufnahme-Schleife: Streamlink-Subprocess, Monitoring, FFmpeg-Remux."""
 
+import contextlib
 import logging
 import os
 import re
+
 import shutil
 import subprocess
 import threading
@@ -252,6 +254,8 @@ def _stop_process(proc: subprocess.Popen, timeout: float) -> None:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
 
 
 def _fetch_reference_info(url: str, cfg: dict) -> tuple[str | None, str | None]:
@@ -638,7 +642,11 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                 known_ts = set(out_dir.glob("*.ts"))
                 with config.streamlink_extra_args(cfg) as extra_args:
                     proc = _start_streamlink(url, quality, channel, _build_out_pattern(out_dir, channel), cfg, extra_args)
-                    outcome, cfg = _monitor_recording(proc, url, channel, cfg, stop_event)
+                    try:
+                        outcome, cfg = _monitor_recording(proc, url, channel, cfg, stop_event)
+                    except Exception as e:  # noqa: BLE001 - streamlink darf nie unbeaufsichtigt weiterlaufen; der bisherige Teil wird normal remuxed
+                        logger.warning(f"Unerwarteter Fehler bei der Überwachung für {channel}, beende Aufnahme: {e}")
+                        _stop_process(proc, timeout=10)
 
                 if outcome == SKIPPED:
                     # Sofort an den laufenden Stream binden (der läuft ja noch),

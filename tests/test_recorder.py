@@ -749,3 +749,36 @@ class TestRecordLoop:
         recorder.record_loop(self.URL, "best", loop)
 
         assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]
+
+    def test_error_while_monitoring_stops_streamlink_and_remuxes(self, recorder, tmp_path, monkeypatch, loop):
+        """Ein Fehler in der Überwachung ließ streamlink unbeaufsichtigt weiterlaufen, der Teil wurde nie remuxed."""
+        proc = subprocess.Popen(["sleep", "60"])
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        def start(*args):
+            (tmp_path / "chan" / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts").write_bytes(b"data")
+            return proc
+
+        def monitor(*args):
+            loop.set()
+            raise ValueError("kaputte Config")
+
+        monkeypatch.setattr(recorder, "_start_streamlink", start)
+        monkeypatch.setattr(recorder, "_monitor_recording", monitor)
+        try:
+            recorder.record_loop(self.URL, "best", loop)
+            assert proc.poll() is not None
+        finally:
+            proc.kill()
+            proc.wait()
+        assert (tmp_path / "chan" / "Title.mkv").exists()
+
+
+class TestStopProcess:
+    def test_killed_process_is_reaped(self, recorder):
+        proc = subprocess.Popen(["sh", "-c", "trap '' TERM; echo ok; while :; do sleep 0.1; done"],
+                                stdout=subprocess.PIPE)
+        with proc:
+            proc.stdout.readline()
+            recorder._stop_process(proc, timeout=0.2)
+            assert proc.returncode is not None
