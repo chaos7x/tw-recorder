@@ -44,3 +44,28 @@ class TestSyncProcesses:
 
         assert set(daemon.running_threads) == {"https://twitch.tv/a", "https://twitch.tv/b"}
         assert not any(stop.is_set() for _, stop in daemon.running_threads.values())
+
+    def test_changed_quality_applies_to_next_recording(self, daemon, recorder, conf, tmp_path, monkeypatch):
+        """Eine geänderte Qualität wirkte erst nach einem Dienst-Neustart, trotz Hot-Reload."""
+        import threading
+
+        conf.write_text(f"[general]\nstorage_dir = {tmp_path}\n[channels]\na = best\n", encoding="utf-8")
+        daemon.sync_processes()
+        thread, _ = daemon.running_threads["https://twitch.tv/a"]
+        conf.write_text(f"[general]\nstorage_dir = {tmp_path}\n[channels]\na = 720p\n", encoding="utf-8")
+        daemon.sync_processes()
+        assert daemon.running_threads["https://twitch.tv/a"][0] is thread  # laufende Aufnahme bleibt
+
+        # der Kanal-Thread wurde mit "best" gestartet und beginnt jetzt eine neue Aufnahme
+        stop_event = threading.Event()
+        used = []
+
+        def start(url, quality, *args):
+            used.append(quality)
+            stop_event.set()
+            raise OSError("reicht für den Test")
+
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: True)
+        monkeypatch.setattr(recorder, "_start_streamlink", start)
+        recorder.record_loop("https://twitch.tv/a", "best", stop_event)
+        assert used == ["720p"]

@@ -607,6 +607,12 @@ def _skip_active(channel: str, url: str, cfg: dict) -> bool:
     return skip.should_skip(channel, _current_stream_id(url, cfg))
 
 
+# Aktuelle Qualität je Kanal-URL, gepflegt von daemon.sync_processes(): eine
+# Änderung in der Config gilt so ab der nächsten Aufnahme, ohne die laufende
+# abzubrechen.
+channel_quality: dict[str, str] = {}
+
+
 def record_loop(url: str, quality: str, stop_event: threading.Event):
     channel = url.rstrip("/").split("/")[-1]
     # Marker-Dateien sind kleingeschrieben (Twitch-Logins sind case-insensitive)
@@ -666,7 +672,8 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                 last_error = None
                 known_ts = set(out_dir.glob("*.ts"))
                 with config.streamlink_extra_args(cfg) as extra_args:
-                    proc = _start_streamlink(url, quality, channel, _build_out_pattern(out_dir, channel), cfg, extra_args)
+                    proc = _start_streamlink(url, channel_quality.get(url, quality), channel,
+ _build_out_pattern(out_dir, channel), cfg, extra_args)
                     try:
                         outcome, cfg = _monitor_recording(proc, url, channel, cfg, stop_event)
                     except Exception as e:  # noqa: BLE001 - streamlink darf nie unbeaufsichtigt weiterlaufen; der bisherige Teil wird normal remuxed

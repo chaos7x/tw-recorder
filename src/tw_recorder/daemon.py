@@ -8,7 +8,7 @@ import time
 
 from tw_recorder import config, skip
 from tw_recorder.healthcheck import write_heartbeat
-from tw_recorder.recorder import record_loop
+from tw_recorder.recorder import channel_quality, record_loop
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +81,17 @@ def sync_processes():
 
     # 2. Neue Streamer starten (laufende Threads nicht verdoppeln)
     for url, quality in current_streamers.items():
+        channel = url.rstrip("/").split("/")[-1]
+        old_quality = channel_quality.get(url)
+        channel_quality[url] = quality
         if url in running_threads:
             thread, stop_event = running_threads[url]
             if thread.is_alive():
+                if quality != old_quality:
+                    logger.info(f"Qualität für {channel} geändert: {old_quality} -> {quality} (ab der nächsten Aufnahme).")
                 continue
 
-        channel = url.rstrip("/").split("/")[-1]
+
         logger.info(f"Starte Überwachung für Kanal: {channel}")
         stop_event = threading.Event()
         thread = threading.Thread(
