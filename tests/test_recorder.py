@@ -12,12 +12,28 @@ fälschlich im Titel. Die Kategorie wird jetzt in eckigen Klammern kodiert
 """
 
 import os
+import shutil
 import stat
+import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+
+
+def fake_ffmpeg(calls=None, returncode=0):
+    """
+    Ersatz für subprocess.run(ffmpeg ...): kopiert Ein- nach Ausgabe und verhält
+    sich bei vorhandener Zieldatei wie ffmpeg >= 6 (nichts schreiben, Exit-Code 0).
+    """
+    def run(cmd, check):
+        if calls is not None:
+            calls.append(cmd)
+        if "-y" in cmd or not os.path.exists(cmd[-1]):
+            Path(cmd[-1]).write_bytes(Path(cmd[cmd.index("-i") + 1]).read_bytes())
+        return subprocess.CompletedProcess(cmd, returncode)
+    return run
 
 
 class TestParseStartTime:
@@ -330,8 +346,14 @@ class TestBuildMetaTitle:
         assert meta_title.startswith("chan - Gaming: ")
         assert meta_title.endswith("... (2026-09-23)")
 
+    def test_long_category_does_not_exceed_95_chars(self, recorder):
+        meta_title = recorder._build_meta_title("c" * 25, "K" * 70, "Titel", "2026-09-23")
+        assert len(meta_title) <= 95
+        assert meta_title.endswith("... (2026-09-23)")
+
 
 class TestRemuxRecording:
+
     def _cfg(self):
         return {"filename_pattern": "{time:%Y-%m-%d}_{channel}_{category}_{title}.mkv", "use_ionice": False}
 
@@ -340,16 +362,13 @@ class TestRemuxRecording:
         ts_file.write_bytes(b"data")
         calls = []
 
-        class FakeCompleted:
-            returncode = 0
-
-        monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
         monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
         recorder._remux_recording(tmp_path, "chan", self._cfg())
 
         assert len(calls) == 1
-        assert calls[0][-1] == str(tmp_path / "2026-09-23_chan_Just_Chatting_Hello_♥.mkv")
+        assert (tmp_path / "2026-09-23_chan_Just_Chatting_Hello_♥.mkv").read_bytes() == b"data"
         assert "TITLE=chan - Just_Chatting: Hello ♥ (2026-09-23)" in calls[0]
         assert not ts_file.exists()
 
@@ -386,10 +405,7 @@ class TestRemuxRecording:
             ts_file.write_bytes(b"data")
             calls = []
 
-            class FakeCompleted:
-                returncode = 0
-
-            monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+            monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
             monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
             recorder._remux_recording(tmp_path, "chan", self._cfg())
@@ -412,10 +428,7 @@ class TestRemuxRecording:
             ts_file.write_bytes(b"data")
             calls = []
 
-            class FakeCompleted:
-                returncode = 0
-
-            monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+            monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
             monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
             recorder._remux_recording(tmp_path, "chan", self._cfg())
@@ -431,10 +444,7 @@ class TestRemuxRecording:
         (tmp_path / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts").write_bytes(b"data")
         calls = []
 
-        class FakeCompleted:
-            returncode = 0
-
-        monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
         monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
         recorder._remux_recording(tmp_path, "chan", {"filename_pattern": pattern, "use_ionice": False})
@@ -465,8 +475,105 @@ class TestRemuxRecording:
 
         assert ts_file.exists()
 
+    def test_existing_target_is_not_overwritten_and_ts_not_lost(self, recorder, tmp_path, monkeypatch):
+        """
+        Zwei Aufnahmen mit gleichem Zielnamen (z.B. Abbruch + Neustart in derselben
+        Minute): ffmpeg >= 6 schreibt dann nichts, endet aber mit 0 - die zweite
+        .ts wurde gelöscht, ohne dass es eine Kopie gab.
+        """
+        first = tmp_path / "2026-09-23_chan_Gaming_Title.mkv"
+        first.write_bytes(b"first")
+        (tmp_path / "2026-09-23_20-00-40_chan_[Gaming]_Title.ts").write_bytes(b"second")
+
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        recorder._remux_recording(tmp_path, "chan", self._cfg())
+
+        assert first.read_bytes() == b"first"
+        assert (tmp_path / "2026-09-23_chan_Gaming_Title_1.mkv").read_bytes() == b"second"
+
+    @pytest.mark.parametrize("returncode", [1, 255, -15])
+    def test_aborted_ffmpeg_leaves_no_partial_target(self, recorder, tmp_path, monkeypatch, caplog, returncode):
+        """Dienst-Stop/Platte voll: keine abgeschnittene .mkv für fetchbridge, und eine Meldung im Log."""
+        ts_file = tmp_path / "2026-09-23_20-00_chan_[Gaming]_Title.ts"
+        ts_file.write_bytes(b"data")
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(returncode=returncode))
+
+        with caplog.at_level("WARNING"):
+            recorder._remux_recording(tmp_path, "chan", self._cfg())
+
+        assert list(tmp_path.iterdir()) == [ts_file]
+        assert "fehlgeschlagen" in caplog.text
+
+    def test_output_is_hidden_until_remux_is_complete(self, recorder, tmp_path, monkeypatch):
+        """Wird tw-recorder selbst mitten im Remux gekillt, darf nichts Halbes unter echtem Namen liegen."""
+        ts_file = tmp_path / "2026-09-23_20-00_chan_[Gaming]_Title.ts"
+        ts_file.write_bytes(b"data")
+        seen = []
+
+        def killed(cmd, check):
+            Path(cmd[-1]).write_bytes(b"half")
+            seen.extend(p.name for p in tmp_path.iterdir() if p != ts_file)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(recorder.subprocess, "run", killed)
+        with pytest.raises(KeyboardInterrupt):
+            recorder._remux_recording(tmp_path, "chan", self._cfg())
+        assert seen and all(name.startswith(".") for name in seen)
+
+        # der nächste Remux räumt den Rest weg
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+        recorder._remux_recording(tmp_path, "chan", self._cfg())
+        assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
+
+    @pytest.mark.parametrize("title", ["Rank 1. Los gehts", "Patch v1.2", "Hallo...", "ohne Punkt"])
+    def test_dot_in_title_is_not_taken_for_the_extension(self, recorder, tmp_path, monkeypatch, title):
+        """Pattern ohne Endung (so im README): ein Punkt im Titel ergab ein für ffmpeg unbekanntes Format."""
+        (tmp_path / f"2026-09-23_20-00-00_chan_[Gaming]_{title}.ts").write_bytes(b"data")
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        recorder._remux_recording(tmp_path, "chan", {"filename_pattern": "{channel}_{title}", "use_ionice": False})
+
+        assert [p.name for p in tmp_path.iterdir()] == [f"chan_{title.replace(' ', '_')}.mkv"]
+
+    def test_too_long_multibyte_name_is_truncated(self, recorder, tmp_path, monkeypatch):
+        """streamlink kürzt die .ts auf 255 Bytes, ein längeres filename_pattern scheiterte dann (ENAMETOOLONG)."""
+        prefix = "2026-09-23_20-00-00_chan_[Gaming]_"
+        title = "配信" * ((255 - len(prefix) - 3) // 6)
+        cfg = {"filename_pattern": "Twitch_{time:%Y-%m-%d_%H-%M-%S}_{channel}_{category}_{title}.mkv", "use_ionice": False}
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        for data in (b"first", b"second"):
+            (tmp_path / f"{prefix}{title}.ts").write_bytes(data)
+            recorder._remux_recording(tmp_path, "chan", cfg)
+
+        results = sorted(tmp_path.iterdir())
+        assert {p.suffix for p in results} == {".mkv"}
+        assert {p.read_bytes() for p in results} == {b"first", b"second"}
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg nicht installiert")
+    def test_audio_only_recording_with_real_ffmpeg(self, recorder, tmp_path):
+        """Twitch-Qualität audio_only: ohne Videospur brach ffmpeg an "-map 0:v" ab."""
+        ts_file = tmp_path / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine", "-t", "1",
+                        "-c:a", "aac", str(ts_file)], check=True)
+
+        recorder._remux_recording(tmp_path, "chan", self._cfg())
+
+        assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
+
+    @pytest.mark.parametrize("pattern", ["{}.mkv", "{0}_{title}.mkv", "{title.foo}.mkv", "{unbekannt}.mkv", "{title"])
+    def test_broken_pattern_uses_fallback_name(self, recorder, tmp_path, monkeypatch, pattern):
+        (tmp_path / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts").write_bytes(b"data")
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        recorder._remux_recording(tmp_path, "chan", {"filename_pattern": pattern, "use_ionice": False})
+
+        assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_20-00-00_chan_Gaming_Title.mkv"]
+
 
 class TestMonitorRecording:
+
     class FakeProc:
         def __init__(self):
             self.terminated = False
@@ -513,7 +620,36 @@ class TestMonitorRecording:
         assert outcome == recorder.SPLIT
         assert proc.terminated
 
-    def test_skip_marker_terminates_process(self, recorder, skip, config, tmp_path, monkeypatch):
+    def test_split_works_if_first_title_query_failed(self, recorder, monkeypatch):
+        """War die API beim Aufnahmestart kurz gestört, blieb der Split für den ganzen Stream aus."""
+        import threading
+
+        infos = iter([
+            None,
+            {"online": True, "title": "A", "category": "Gaming"},
+            {"online": True, "title": "B", "category": "Gaming"},
+        ])
+        proc = self.FakeProc()
+
+        def info(url, cfg):
+            result = next(infos, "ende")
+            if result == "ende":
+                proc.terminated = True
+                return None
+            return result
+
+        monkeypatch.setattr(recorder, "get_stream_info", info)
+        polls = iter([None] * 5)
+        monkeypatch.setattr(proc, "poll", lambda: next(polls, 0))
+        monkeypatch.setattr(recorder.time, "sleep", lambda s: None)
+        cfg = {"sleep_interval": 60, "split_on_title_change": True, "title_check_interval": 0}
+
+        outcome, _ = recorder._monitor_recording(proc, "https://twitch.tv/chan", "chan", cfg, threading.Event())
+
+        assert outcome == recorder.SPLIT
+
+    def test_skip_marker_terminates_process(self
+, recorder, skip, config, tmp_path, monkeypatch):
         import threading
 
         monkeypatch.setattr(config, "SKIP_DIR", tmp_path)
@@ -563,3 +699,267 @@ class TestSkipActive:
 
         assert recorder._skip_active("chan", "https://twitch.tv/chan", {}) is True
         assert skip.read_marker("chan")["stream_id"] == "1"
+
+
+class TestRecordLoop:
+    """record_loop() mit ersetztem Streamlink, Remux und Twitch-Abruf."""
+
+    URL = "https://twitch.tv/chan"
+
+    @pytest.fixture
+    def loop(self, recorder, config, tmp_path, monkeypatch):
+        """Startumgebung; jeder Test ersetzt nur, was ihn interessiert."""
+        import threading
+
+        cfg = {"sleep_interval": 0, "storage_dir": tmp_path, "split_on_title_change": False,
+               "title_check_interval": 0, "user_token": "", "webbrowser": True,
+               "filename_pattern": "{title}.mkv", "use_ionice": False}
+        monkeypatch.setattr(config, "load_config", lambda: dict(cfg))
+        monkeypatch.setattr(config, "SKIP_DIR", tmp_path / "skip")
+        monkeypatch.setattr(recorder.time, "sleep", lambda s: None)
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: True)
+        monkeypatch.setattr(recorder, "get_stream_info", lambda url, cfg: None)
+        stop_event = threading.Event()
+        # Sicherheitsnetz: kein Test darf in der Endlosschleife hängen bleiben
+        timer = threading.Timer(5, stop_event.set)
+        timer.start()
+        yield stop_event
+        timer.cancel()
+
+    def test_skip_does_not_delete_earlier_recording(self, recorder, skip, config, tmp_path, monkeypatch, loop):
+        """
+        Skip, bevor streamlink eine Datei angelegt hat: gelöscht wurde dann die
+        noch vorhandene .ts der vorigen Aufnahme (Remux kurz zuvor fehlgeschlagen).
+        """
+        config.SKIP_DIR.mkdir()
+        skip.write_marker("chan")
+        earlier = tmp_path / "chan" / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts"
+        earlier.parent.mkdir()
+        earlier.write_bytes(b"data")
+        monkeypatch.setattr(recorder, "_skip_active", lambda *a: False)
+        monkeypatch.setattr(recorder, "_start_streamlink", lambda *a: None)
+
+        def monitor(proc, url, channel, cfg, stop_event):
+            stop_event.set()
+            return recorder.SKIPPED, cfg
+
+        monkeypatch.setattr(recorder, "_monitor_recording", monitor)
+
+        recorder.record_loop(self.URL, "best", loop)
+
+        assert earlier.exists()
+
+    def test_own_recording_is_remuxed_even_if_last_write_is_old(self, recorder, tmp_path, monkeypatch, loop):
+        """Über 300s ohne Daten am Ende (Werbepause): die gerade beendete Aufnahme blieb sonst als .ts liegen."""
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        def start(*args):
+            ts_file = tmp_path / "chan" / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts"
+            ts_file.write_bytes(b"data")
+            old = time.time() - 400
+            os.utime(ts_file, (old, old))
+
+        def monitor(proc, url, channel, cfg, stop_event):
+            stop_event.set()
+            return recorder.ENDED, cfg
+
+        monkeypatch.setattr(recorder, "_start_streamlink", start)
+        monkeypatch.setattr(recorder, "_monitor_recording", monitor)
+
+        recorder.record_loop(self.URL, "best", loop)
+
+        assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]
+
+    def test_error_while_monitoring_stops_streamlink_and_remuxes(self, recorder, tmp_path, monkeypatch, loop):
+        """Ein Fehler in der Überwachung ließ streamlink unbeaufsichtigt weiterlaufen, der Teil wurde nie remuxed."""
+        proc = subprocess.Popen(["sleep", "60"])
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        def start(*args):
+            (tmp_path / "chan" / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts").write_bytes(b"data")
+            return proc
+
+        def monitor(*args):
+            loop.set()
+            raise ValueError("kaputte Config")
+
+        monkeypatch.setattr(recorder, "_start_streamlink", start)
+        monkeypatch.setattr(recorder, "_monitor_recording", monitor)
+        try:
+            recorder.record_loop(self.URL, "best", loop)
+            assert proc.poll() is not None
+        finally:
+            proc.kill()
+            proc.wait()
+        assert (tmp_path / "chan" / "Title.mkv").exists()
+
+    def test_temporary_error_does_not_end_channel_monitoring(self, recorder, monkeypatch, loop, caplog):
+        """z.B. Speicher kurz nicht eingehängt: der Kanal-Thread starb und kam erst nach einer Config-Änderung wieder."""
+        calls = []
+
+        def ensure(out_dir):
+            calls.append(out_dir)
+            if len(calls) < 3:
+                raise PermissionError("Read-only file system")
+            loop.set()
+
+        monkeypatch.setattr(recorder, "_ensure_channel_dir", ensure)
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: False)
+
+        with caplog.at_level("WARNING"):
+            recorder.record_loop(self.URL, "best", loop)
+
+        assert len(calls) == 3
+        assert caplog.text.count("Read-only file system") == 1
+
+    def test_unusable_lock_file_is_reported(self, recorder, tmp_path, monkeypatch, loop, caplog):
+        """z.B. root-eigene .record.lock nach manuellem Start: der Kanal wurde ohne jede Meldung nie aufgenommen."""
+        (tmp_path / "chan" / ".record.lock").mkdir(parents=True)  # nicht öffenbar, auch nicht für root
+        polls = []
+
+        def online(url, cfg):
+            polls.append(url)
+            if len(polls) == 3:
+                loop.set()
+            return True
+
+        monkeypatch.setattr(recorder, "check_stream_online", online)
+
+        with caplog.at_level("WARNING"):
+            recorder.record_loop(self.URL, "best", loop)
+
+        assert caplog.text.count("Lock-Datei nicht nutzbar") == 1
+
+    def test_stop_interrupts_waiting_between_polls(self, recorder, config, monkeypatch, loop):
+        """Jeder Dienst-Stop dauerte die vollen 10s, weil wartende Kanäle das Stop-Signal erst nach sleep_interval sahen."""
+        import threading
+
+        cfg = config.load_config() | {"sleep_interval": 3}
+        monkeypatch.setattr(config, "load_config", lambda: cfg)
+        monkeypatch.setattr(recorder.time, "sleep", threading.Event().wait)  # echtes Warten
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: False)
+        thread = threading.Thread(target=recorder.record_loop, args=(self.URL, "best", loop), daemon=True)
+        thread.start()
+        thread.join(0.2)
+        loop.set()
+        thread.join(1)
+        assert not thread.is_alive()
+
+    def _leftover(self, tmp_path, name="2026-09-23_20-00-00_chan_[Gaming]_Title.ts", age=400, data=b"data"):
+        ts_file = tmp_path / "chan" / name
+        ts_file.parent.mkdir(exist_ok=True)
+        ts_file.write_bytes(data)
+        os.utime(ts_file, (time.time() - age,) * 2)
+        return ts_file
+
+    def _fake_ffmpeg_on_path(self, tmp_path, monkeypatch, body):
+        """ffmpeg-Ersatz als echtes Programm (Nachholen nutzt Popen statt run)."""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "ffmpeg").write_text("#!/bin/sh\nfor out; do :; done\n" + body)
+        (bin_dir / "ffmpeg").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    def _run_offline(self, recorder, monkeypatch, loop, polls=2):
+        seen = []
+
+        def offline(url, cfg):
+            seen.append(url)
+            if len(seen) >= polls:
+                loop.set()
+            return False
+
+        monkeypatch.setattr(recorder, "check_stream_online", offline)
+        recorder.record_loop(self.URL, "best", loop)
+
+    def test_leftover_is_recovered_while_offline(self, recorder, tmp_path, monkeypatch, loop):
+        """.ts aus einem früheren Lauf (Dienst-Stop während des Remux) wird nachgeholt."""
+        self._leftover(tmp_path)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, 'echo mkv > "$out"\n')
+
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+
+        assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]
+
+    @pytest.mark.parametrize("kwargs", [
+        {"age": 10},                    # könnte noch geschrieben werden
+        {"name": "eigenes-video.ts"},   # keine Aufnahme von tw-recorder
+        {"data": b""},
+    ])
+    def test_other_ts_files_are_left_alone(self, recorder, tmp_path, monkeypatch, loop, kwargs):
+        ts_file = self._leftover(tmp_path, **kwargs)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, 'echo mkv > "$out"\n')
+
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+
+        assert list((tmp_path / "chan").iterdir()) == [ts_file]
+
+    def test_no_recovery_while_skip_is_set(self, recorder, skip, config, tmp_path, monkeypatch, loop):
+        config.SKIP_DIR.mkdir()
+        skip.write_marker("chan")
+        ts_file = self._leftover(tmp_path)
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+        assert ts_file.exists()
+
+    def test_failed_recovery_is_not_repeated_on_every_poll(self, recorder, tmp_path, monkeypatch, loop, caplog):
+        ts_file = self._leftover(tmp_path)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, "exit 1\n")
+
+        with caplog.at_level("WARNING"):
+            self._run_offline(recorder, monkeypatch, loop, polls=4)
+
+        assert ts_file.exists()
+        assert caplog.text.count("fehlgeschlagen") == 1
+
+    def test_recovery_is_aborted_when_channel_goes_live(self, recorder, tmp_path, monkeypatch, loop):
+        """Ein langer Nachhol-Remux darf den Beginn eines neuen Streams nicht kosten."""
+        ts_file = self._leftover(tmp_path)
+        started = tmp_path / "started"
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, f'echo half > "$out"\ntouch {started}\nexec sleep 60\n')
+        # Poll, Prüfung vor dem ffmpeg-Start, Prüfung währenddessen, nächster Poll
+        online = iter([False, False, True, True])
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: next(online))
+        monkeypatch.setattr(recorder, "_start_streamlink", lambda *a: loop.set())
+        monkeypatch.setattr(recorder, "_monitor_recording", lambda *a: (recorder.SKIPPED, a[3]))
+        monkeypatch.setattr(recorder, "_discard_recording", lambda *a: None)
+        monkeypatch.setattr(recorder.skip, "read_marker", lambda c: {"keep": False, "stream_id": "1"})
+
+        start = time.monotonic()
+        recorder.record_loop(self.URL, "best", loop)
+
+        assert started.exists()
+        assert time.monotonic() - start < 4
+        assert list(ts_file.parent.iterdir()) == [ts_file]  # .ts da, keine halbe Datei
+
+
+class TestStopProcess:
+    def test_killed_process_is_reaped(self, recorder):
+        proc = subprocess.Popen(["sh", "-c", "trap '' TERM; echo ok; while :; do sleep 0.1; done"],
+                                stdout=subprocess.PIPE)
+        with proc:
+            proc.stdout.readline()
+            recorder._stop_process(proc, timeout=0.2)
+            assert proc.returncode is not None
+
+
+class TestStartStreamlink:
+    def test_undecodable_output_does_not_block_streamlink(self, recorder, tmp_path, monkeypatch):
+        """Ungültiges UTF-8 beendete den Lese-Thread, danach blockierte streamlink an der vollen Pipe."""
+        fake = tmp_path / "streamlink"
+        fake.write_text("#!/bin/sh\nprintf 'Titel \\377\\n'\nhead -c 300000 /dev/zero | tr '\\0' x\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+        proc = recorder._start_streamlink("url", "best", "chan", "out", {"streamlink_loglevel": "info"}, [])
+        try:
+            assert proc.wait(timeout=5) == 0
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_output_pipe_is_closed_at_process_end(self, recorder):
+        """Pro Aufnahme blieb eine Pipe offen, bis der Garbage Collector sie einsammelte."""
+        proc = subprocess.Popen(["echo", "x"], stdout=subprocess.PIPE, text=True)
+        recorder._pump_subprocess_output(proc, "chan")
+        assert proc.stdout.closed
+        proc.wait()

@@ -109,6 +109,7 @@ class node_operator,node_streamlink,node_ffmpeg toneIndigo
 ### Dateien & Zustand
 
 - **TS-Aufnahmen** — von Streamlink direkt geschriebene Rohaufnahmen je Kanal-Unterverzeichnis unter `storage_dir`; Dateiname kodiert Zeit, Kanal, Kategorie (in `[...]`) und Titel für das spätere Parsing durch `_parse_recorded_filename()`.
+- **Remux-Arbeitsdatei** — `.tw-recorder-remux_*` im Kanalverzeichnis: ffmpeg schreibt zuerst hierhin (versteckt, `fetchbridge` ignoriert sie), umbenannt wird erst nach vollständigem Remux. Reste nach einem harten Abbruch löscht der nächste Remux; die zugehörige `.ts` bleibt erhalten. Existiert der Zielname schon, wird `_1`, `_2`, … angehängt.
 - **MKV-Speicher** — das nach dem Remux verbleibende Endergebnis, benannt nach dem konfigurierbaren `filename_pattern`.
 - **Aufnahme-Lock** — `.record.lock`-Datei pro Kanalverzeichnis, verhindert doppelte gleichzeitige Aufnahmen desselben Kanals (z. B. bei zwei Daemon-Instanzen).
 - **Heartbeat-Datei** — von `healthcheck.py` geschrieben/gelesen, Grundlage für `--healthcheck` und Docker/Kubernetes-Liveness-Probes.

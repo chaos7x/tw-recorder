@@ -1,5 +1,6 @@
 """Twitch-Helix-API-Anbindung: App-Access-Token, Online-Check, Stream-Info."""
 
+import http.client
 import json
 import logging
 import subprocess
@@ -12,6 +13,12 @@ import urllib.request
 from tw_recorder.config import streamlink_extra_args
 
 logger = logging.getLogger(__name__)
+
+# Alles, was ein gestörter oder abgebrochener API-Abruf auslösen kann:
+# Netzwerkfehler (OSError inkl. URLError), mitten in der Antwort getrennte
+# Verbindung (HTTPException, z.B. IncompleteRead - kein OSError!), kein
+# gültiges JSON/UTF-8 (ValueError) oder JSON mit unerwartetem Aufbau.
+API_ERRORS = (OSError, http.client.HTTPException, ValueError, LookupError, TypeError, AttributeError)
 
 # Globale Variablen für Token-Caching
 app_token = None
@@ -61,7 +68,7 @@ def get_app_access_token(client_id: str, client_secret: str, force_refresh: bool
                 app_token = data.get("access_token")
                 token_expires_at = time.time() + data.get("expires_in", 3600) - 60
                 return app_token
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError) as e:
+        except API_ERRORS as e:
             logger.warning(f"Fehler beim Twitch-Token-Abruf: {e}")
             app_token = None
             return None
@@ -103,7 +110,7 @@ def check_stream_online(url: str, cfg: dict, retry: bool = True) -> bool:
                     get_app_access_token(client_id, client_secret, force_refresh=True)
                     return check_stream_online(url, cfg, retry=False)
                 logger.warning(f"Twitch API HTTP-Fehler {e.code} für {channel}")
-            except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError) as e:
+            except API_ERRORS as e:
                 with api_warning_lock:
                     api_unavailable_until = time.monotonic() + 60
                     if not api_currently_down:
@@ -182,7 +189,7 @@ def get_stream_info(url: str, cfg: dict, retry: bool = True) -> dict | None:
             return get_stream_info(url, cfg, retry=False)
         logger.warning(f"Twitch API HTTP-Fehler {e.code} für {channel} (Titel-Check)")
         return None
-    except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError) as e:
+    except API_ERRORS as e:
         with api_warning_lock:
             api_unavailable_until = time.monotonic() + 60
             if not api_currently_down:

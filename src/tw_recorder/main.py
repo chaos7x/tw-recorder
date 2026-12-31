@@ -52,16 +52,18 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.keep and not args.skip:
+    # "is not None" statt Wahrheitswert: --skip "" (z.B. leere Shell-Variable)
+    # soll als ungültiger Kanalname enden, nicht wie "kein --skip angegeben".
+    if args.keep and args.skip is None:
         parser.error("--keep ist nur zusammen mit --skip sinnvoll")
-    if sum(bool(x) for x in (args.skip, args.unskip, args.list_skips, args.healthcheck, args.daemon)) > 1:
+    if sum((args.skip is not None, args.unskip is not None, args.list_skips, args.healthcheck, args.daemon)) > 1:
         parser.error("-D, --healthcheck, --skip, --unskip und --list-skips schließen sich gegenseitig aus")
 
     if args.healthcheck:
         sys.exit(run_healthcheck())
-    if args.skip:
+    if args.skip is not None:
         sys.exit(skip.cli_skip(args.skip, keep=args.keep))
-    if args.unskip:
+    if args.unskip is not None:
         sys.exit(skip.cli_unskip(args.unskip))
     if args.list_skips:
         sys.exit(skip.cli_list())

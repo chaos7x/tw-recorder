@@ -3,7 +3,10 @@ Tests für get_config_files_state, get_config_hash, load_config (config.py),
 parse_streamers (daemon.py) und streamlink_extra_args (config.py).
 """
 
+import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,7 +96,43 @@ class TestLoadConfig:
         assert cfg["storage_dir"] == Path("/srv/media-pipeline/recordings")
         assert cfg["sleep_interval"] == 15
 
+    @pytest.mark.parametrize(("section", "line", "key", "expected"), [
+        ("general", "sleep_interval = 15s", "sleep_interval", 15),
+        ("general", "sleep_interval = 0", "sleep_interval", 15),
+        ("general", "sleep_interval = -5", "sleep_interval", 15),
+        ("general", "sleep_interval", "sleep_interval", 15),
+        ("general", "storage_dir =", "storage_dir", Path("/srv/media-pipeline/recordings")),
+        ("general", "storage_dir", "storage_dir", Path("/srv/media-pipeline/recordings")),
+        ("general", "filename_pattern =", "filename_pattern", "{time:%Y-%m-%d_%H-%M}_{channel}_{title}.mkv"),
+        ("general", "log_file", "log_file", ""),
+        ("twitch", "client_id", "client_id", ""),
+        ("twitch", "user_token", "user_token", ""),
+        ("streamlink", "retry = viel", "streamlink_retry", 30),
+        ("streamlink", "title_check_interval = 1,5", "title_check_interval", 90),
+        ("streamlink", "use_ionice = ja", "use_ionice", True),
+        ("streamlink", "webbrowser", "webbrowser", False),
+        ("streamlink", "loglevel =", "streamlink_loglevel", "info"),
+    ])
+    def test_invalid_or_empty_value_uses_default_instead_of_crashing(
+        self, config, tmp_path, monkeypatch, section, line, key, expected
+    ):
+        """load_config() läuft auch beim Hot-Reload: ein Tippfehler beendete den Dämon samt laufender Aufnahmen."""
+        main_conf = _write_main_config(tmp_path, f"[{section}]\n{line}\n")
+        monkeypatch.setattr(config, "CONFIG_FILE", main_conf)
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "missing-dir")
+
+        assert config.load_config()[key] == expected
+
+    def test_empty_env_value_uses_default(self, config, tmp_path, monkeypatch):
+        """SLEEP_INTERVAL= in einer .env"""
+        monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "missing.conf")
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "missing-dir")
+        monkeypatch.setenv("SLEEP_INTERVAL", "")
+
+        assert config.load_config()["sleep_interval"] == 15
+
     def test_conf_d_overrides_main_config(self, config, tmp_path, monkeypatch):
+
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
         main_conf = _write_main_config(tmp_path, "[general]\nsleep_interval = 15\n")
@@ -187,7 +226,15 @@ class TestLoadTwitchCredentialsFile:
         monkeypatch.setenv("TWITCH_CREDENTIALS_FILE", str(tmp_path / "nope"))
         assert config._load_twitch_credentials_file() == {}
 
-    def test_parses_key_value_pairs_with_quotes_stripped(self, config, monkeypatch, tmp_path):
+    def test_empty_dict_if_file_is_not_text(self, config, monkeypatch, tmp_path):
+        """z.B. versehentlich eine Binärdatei angegeben - UnicodeDecodeError beendete den Dämon."""
+        cred_file = tmp_path / "twitch-secrets"
+        cred_file.write_bytes(b"CLIENT_ID=\xff\xfe")
+        monkeypatch.setenv("TWITCH_CREDENTIALS_FILE", str(cred_file))
+        assert config._load_twitch_credentials_file() == {}
+
+    def test_parses_key_value_pairs_with_quotes_stripped(
+self, config, monkeypatch, tmp_path):
         cred_file = tmp_path / "twitch-secrets"
         cred_file.write_text(
             'CLIENT_ID="my_client_id"\nCLIENT_SECRET="my_secret"\nTWITCH_USER_TOKEN=my_token\n',
@@ -298,7 +345,29 @@ class TestParseStreamers:
 
         assert streamers == {"https://twitch.tv/somechannel": "best"}
 
-    def test_no_channels_section_returns_empty_dict(self, daemon, config, tmp_path, monkeypatch):
+    def test_channel_without_quality_uses_stream_quality(self, daemon, config, tmp_path, monkeypatch):
+        """[streamlink] stream_quality ist als Standard-Qualität dokumentiert, wurde aber nie benutzt."""
+        main_conf = _write_main_config(tmp_path, "[streamlink]\nstream_quality = 720p\n[channels]\na\nb =\nc = worst\n")
+        monkeypatch.setattr(config, "CONFIG_FILE", main_conf)
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "missing-dir")
+
+        assert daemon.parse_streamers() == {
+            "https://twitch.tv/a": "720p", "https://twitch.tv/b": "720p", "https://twitch.tv/c": "worst",
+        }
+
+    def test_inaccessible_conf_d_counts_as_read_error(self, config, tmp_path, monkeypatch):
+        """Kanäle aus einem gesperrten conf.d sind nicht entfernt worden (siehe sync_processes())."""
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        monkeypatch.setattr(config, "CONFIG_FILE", _write_main_config(tmp_path, "[channels]\na\n"))
+        monkeypatch.setattr(config, "CONF_D_DIR", conf_d)
+        assert config.load_config()["read_errors"] is False
+        monkeypatch.setattr(config.os, "access", lambda *a: False)
+        assert config.load_config()["read_errors"] is True
+
+    def test_no_channels_section_returns_empty_dict(
+
+self, daemon, config, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
         main_conf = _write_main_config(tmp_path, "[general]\nstorage_dir = /storage\n")
@@ -486,3 +555,12 @@ class TestConfDFiles:
         monkeypatch.setattr(config, "CONF_D_DIR", conf_d)
 
         assert [f.name for f in config._conf_d_files()] == ["a.conf", "b.conf"]
+
+
+@pytest.mark.parametrize("value", ["", "60s"])
+def test_invalid_health_stale_seconds_does_not_break_start(value):
+    """Der Wert wird beim Import gelesen: ein Tippfehler verhinderte jeden Aufruf, auch --version."""
+    env = os.environ | {"HEALTH_STALE_SECONDS": value, "PYTHONPATH": str(Path(__file__).parent.parent / "src")}
+    result = subprocess.run([sys.executable, "-c", "from tw_recorder import config; print(config.HEALTH_STALE_SECONDS)"],
+                            env=env, capture_output=True, text=True, check=False)
+    assert result.stdout.strip() == "60"
