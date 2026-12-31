@@ -33,7 +33,8 @@ def parse_streamers(cfg: dict | None = None):
             # "channelname" statt "channelname = best") - allow_no_value=True
             # lässt das als gültige Syntax durch, .strip() auf None würde
             # sonst mit AttributeError den ganzen Dämon abstürzen lassen.
-            quality = (quality or "").strip() or "best"
+            quality = (quality or "").strip() or cfg["default_quality"]
+
 
             # Bereinige sämtliche gängigen Twitch-Präfixe (inkl. www)
             clean_input = raw_url

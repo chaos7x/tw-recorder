@@ -345,7 +345,18 @@ class TestParseStreamers:
 
         assert streamers == {"https://twitch.tv/somechannel": "best"}
 
-    def test_no_channels_section_returns_empty_dict(self, daemon, config, tmp_path, monkeypatch):
+    def test_channel_without_quality_uses_stream_quality(self, daemon, config, tmp_path, monkeypatch):
+        """[streamlink] stream_quality ist als Standard-Qualität dokumentiert, wurde aber nie benutzt."""
+        main_conf = _write_main_config(tmp_path, "[streamlink]\nstream_quality = 720p\n[channels]\na\nb =\nc = worst\n")
+        monkeypatch.setattr(config, "CONFIG_FILE", main_conf)
+        monkeypatch.setattr(config, "CONF_D_DIR", tmp_path / "missing-dir")
+
+        assert daemon.parse_streamers() == {
+            "https://twitch.tv/a": "720p", "https://twitch.tv/b": "720p", "https://twitch.tv/c": "worst",
+        }
+
+    def test_no_channels_section_returns_empty_dict(
+self, daemon, config, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
         main_conf = _write_main_config(tmp_path, "[general]\nstorage_dir = /storage\n")
