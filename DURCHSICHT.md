@@ -29,6 +29,7 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert.
 - Mitten in der Antwort getrennte Twitch-Verbindung: dasselbe, auch während einer Aufnahme.
 - Nicht nutzbare `.record.lock`: Kanal wurde ohne Meldung nie aufgenommen.
 - Remux scheiterte bei Punkt im Titel (Pattern ohne Endung), zu langem Namen, `audio_only`, `{}` im Pattern.
+- Liegengebliebene `.ts` (Dienst-Stop, fehlgeschlagener Remux) wurden nie nachgeholt. Jetzt automatisch, sobald der Kanal offline ist (Entscheidung von Marc).
 - Eigene `.ts` mit über 300 s altem letzten Schreibzugriff wurde übergangen.
 - Nicht lesbarer Skip-Marker: Aufnahme startete und stoppte endlos.
 
@@ -43,7 +44,7 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert.
 
 ## Verdacht / offen (nicht geändert)
 
-- **Liegengebliebene `.ts`:** nach Dienst-Stop während Aufnahme/Remux (Zeitbudget 10 s) oder fehlgeschlagenem Remux wird die `.ts` später nicht nachgeholt. Verhaltensfrage an Marc.
+- Bei `split_on_title_change` läuft der Remux des fertigen Abschnitts, bevor die nächste Aufnahme startet: bei großen Abschnitten fehlt so viel vom Stream, wie der Remux dauert. Abhilfe wäre ein Remux im Hintergrund (Umbau).
 - **`retry` / `STREAMLINK_RETRY`** ist dokumentiert, wird aber nirgends an streamlink übergeben. `--retry-streams` würde das Verhalten nach Stream-Ende ändern, daher nur notiert.
 - `.record.lock` wird nach dem Entsperren gelöscht: mit zwei Instanzen gibt es ein sehr kleines Zeitfenster für eine Doppelaufnahme. Nicht löschen hieße, dass Kanalordner nie leer werden (fetchbridge räumt leere Ordner auf).
 - Derselbe Kanal in zwei Schreibweisen (`Foo` und `foo`) wird doppelt aufgenommen.

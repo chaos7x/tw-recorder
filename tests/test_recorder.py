@@ -845,6 +845,92 @@ class TestRecordLoop:
         thread.join(1)
         assert not thread.is_alive()
 
+    def _leftover(self, tmp_path, name="2026-09-23_20-00-00_chan_[Gaming]_Title.ts", age=400, data=b"data"):
+        ts_file = tmp_path / "chan" / name
+        ts_file.parent.mkdir(exist_ok=True)
+        ts_file.write_bytes(data)
+        os.utime(ts_file, (time.time() - age,) * 2)
+        return ts_file
+
+    def _fake_ffmpeg_on_path(self, tmp_path, monkeypatch, body):
+        """ffmpeg-Ersatz als echtes Programm (Nachholen nutzt Popen statt run)."""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "ffmpeg").write_text("#!/bin/sh\nfor out; do :; done\n" + body)
+        (bin_dir / "ffmpeg").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    def _run_offline(self, recorder, monkeypatch, loop, polls=2):
+        seen = []
+
+        def offline(url, cfg):
+            seen.append(url)
+            if len(seen) >= polls:
+                loop.set()
+            return False
+
+        monkeypatch.setattr(recorder, "check_stream_online", offline)
+        recorder.record_loop(self.URL, "best", loop)
+
+    def test_leftover_is_recovered_while_offline(self, recorder, tmp_path, monkeypatch, loop):
+        """.ts aus einem früheren Lauf (Dienst-Stop während des Remux) wird nachgeholt."""
+        self._leftover(tmp_path)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, 'echo mkv > "$out"\n')
+
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+
+        assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]
+
+    @pytest.mark.parametrize("kwargs", [
+        {"age": 10},                    # könnte noch geschrieben werden
+        {"name": "eigenes-video.ts"},   # keine Aufnahme von tw-recorder
+        {"data": b""},
+    ])
+    def test_other_ts_files_are_left_alone(self, recorder, tmp_path, monkeypatch, loop, kwargs):
+        ts_file = self._leftover(tmp_path, **kwargs)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, 'echo mkv > "$out"\n')
+
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+
+        assert list((tmp_path / "chan").iterdir()) == [ts_file]
+
+    def test_no_recovery_while_skip_is_set(self, recorder, skip, config, tmp_path, monkeypatch, loop):
+        config.SKIP_DIR.mkdir()
+        skip.write_marker("chan")
+        ts_file = self._leftover(tmp_path)
+        self._run_offline(recorder, monkeypatch, loop, polls=3)
+        assert ts_file.exists()
+
+    def test_failed_recovery_is_not_repeated_on_every_poll(self, recorder, tmp_path, monkeypatch, loop, caplog):
+        ts_file = self._leftover(tmp_path)
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, "exit 1\n")
+
+        with caplog.at_level("WARNING"):
+            self._run_offline(recorder, monkeypatch, loop, polls=4)
+
+        assert ts_file.exists()
+        assert caplog.text.count("fehlgeschlagen") == 1
+
+    def test_recovery_is_aborted_when_channel_goes_live(self, recorder, tmp_path, monkeypatch, loop):
+        """Ein langer Nachhol-Remux darf den Beginn eines neuen Streams nicht kosten."""
+        ts_file = self._leftover(tmp_path)
+        started = tmp_path / "started"
+        self._fake_ffmpeg_on_path(tmp_path, monkeypatch, f'echo half > "$out"\ntouch {started}\nexec sleep 60\n')
+        # Poll, Prüfung vor dem ffmpeg-Start, Prüfung währenddessen, nächster Poll
+        online = iter([False, False, True, True])
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: next(online))
+        monkeypatch.setattr(recorder, "_start_streamlink", lambda *a: loop.set())
+        monkeypatch.setattr(recorder, "_monitor_recording", lambda *a: (recorder.SKIPPED, a[3]))
+        monkeypatch.setattr(recorder, "_discard_recording", lambda *a: None)
+        monkeypatch.setattr(recorder.skip, "read_marker", lambda c: {"keep": False, "stream_id": "1"})
+
+        start = time.monotonic()
+        recorder.record_loop(self.URL, "best", loop)
+
+        assert started.exists()
+        assert time.monotonic() - start < 4
+        assert list(ts_file.parent.iterdir()) == [ts_file]  # .ts da, keine halbe Datei
+
 
 class TestStopProcess:
     def test_killed_process_is_reaped(self, recorder):
