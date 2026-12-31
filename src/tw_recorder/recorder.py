@@ -1,5 +1,6 @@
 """Kern der Aufnahme-Schleife: Streamlink-Subprocess, Monitoring, FFmpeg-Remux."""
 
+import contextlib
 import logging
 import os
 import re
@@ -28,7 +29,21 @@ logger = logging.getLogger(__name__)
 # Zielendungen (filename_pattern), für die ffmpeg den MOV/MP4-Muxer nutzt
 MOV_SUFFIXES = {".mov", ".mp4", ".m4v"}
 
+# Versteckter Arbeitsname während des Remux (im selben Verzeichnis, damit das
+# anschließende Umbenennen atomar ist)
+REMUX_TMP_PREFIX = ".tw-recorder-remux_"
+
+# Maximale Länge eines Dateinamens in Bytes (nicht Zeichen) auf ext4/ZFS/btrfs/xfs/UFS
+NAME_MAX_BYTES = 255
+
+# Liegengebliebene .ts: Mindestalter des letzten Schreibzugriffs und Wartezeit
+# nach einem fehlgeschlagenen Versuch (Sekunden)
+LEFTOVER_MIN_AGE = 300
+LEFTOVER_RETRY_SEC = 6 * 3600
+
 # Ergebnis von _monitor_recording(): warum die Aufnahme endete
+
+
 ENDED = "ended"   # Stream-Ende, streamlink-Abbruch oder Stop-Signal
 SPLIT = "split"   # Titel-/Kategorieänderung (split_on_title_change)
 SKIPPED = "skip"  # `tw-recorder --skip KANAL` (siehe skip.py)
@@ -53,6 +68,8 @@ def _pump_subprocess_output(proc: subprocess.Popen, channel: str) -> None:
     except (OSError, ValueError):
         # Pipe kann geschlossen worden sein (z.B. proc.kill() während des Lesens) - unkritisch.
         pass
+    finally:
+        proc.stdout.close()
 
 
 def _parse_recorded_filename(full_stem: str, channel: str) -> tuple[str, str, str, str, str]:
@@ -109,6 +126,26 @@ def _parse_recorded_filename(full_stem: str, channel: str) -> tuple[str, str, st
     full_title = raw_title or "Untitled"
 
     return date_str, time_str, parsed_channel, category, full_title
+
+
+def _unique_target_path(target):
+    """
+    Freier Zielpfad; existiert target schon, wird wie in yt-upload
+    ein Zähler angehängt ("name_1.mkv"). Nötig, weil ffmpeg eine vorhandene
+    Datei ohne -y nicht überschreibt, sich ab Version 6 dabei aber mit
+    Exit-Code 0 beendet - die .ts würde dann als "erfolgreich remuxed"
+    gelöscht, obwohl nichts geschrieben wurde. Zu lange Namen (z.B. japanische
+    oder kyrillische Titel) werden auf NAME_MAX_BYTES gekürzt.
+    """
+    stem = target.stem.encode("utf-8")
+    counter = 0
+    while True:
+        tail = f"_{counter}{target.suffix}" if counter else target.suffix
+        short_stem = stem[:NAME_MAX_BYTES - len(tail.encode("utf-8"))].decode("utf-8", errors="ignore")
+        candidate = target.with_name(short_stem + tail)
+        if not os.path.lexists(candidate):
+            return candidate
+        counter += 1
 
 
 def _write_xattrs(path, attrs: dict[str, str]) -> None:
@@ -223,6 +260,8 @@ def _stop_process(proc: subprocess.Popen, timeout: float) -> None:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
 
 
 def _fetch_reference_info(url: str, cfg: dict) -> tuple[str | None, str | None]:
@@ -268,17 +307,33 @@ def _build_meta_title(channel: str, category: str, full_title: str, date_str: st
     if len(meta_title) <= 95:
         return meta_title
 
+    # Langer Kategoriename: auch die Kategorie kürzen, sonst sprengt schon der
+    # Rahmen ohne Titel die 95 Zeichen
+    max_category_len = 95 - len(f"{channel} - : ...{suffix}")
+    if len(category) > max_category_len:
+        prefix = f"{channel} - {category[:max_category_len].strip()}: "
+
     max_title_len = 95 - len(prefix) - len(suffix) - 3
+
     clean_title = clean_title[:max_title_len].strip() + "..." if max_title_len > 0 else "..."
     return f"{prefix}{clean_title}{suffix}"
 
 
-def _latest_ts_file(out_dir, channel: str):
+def _latest_ts_file(out_dir, channel: str, known=None, only_new: bool = False):
     """
-    Neueste .ts-Datei in out_dir, sofern sie jünger als 300s ist (sonst
-    vermutlich von einem früheren Lauf); None, wenn es keine passende gibt.
+    Die .ts-Datei der gerade beendeten Aufnahme; None, wenn es keine gibt.
+    known sind die .ts-Dateien, die schon vor dem Start da waren: eine neue
+    Datei gehört sicher zu dieser Aufnahme, egal wie alt ihr letzter
+    Schreibzugriff ist (z.B. lange Werbepause am Ende). Ohne neue Datei zählt
+    (außer bei only_new) die neueste vorhandene, sofern jünger als 300s - so
+    bekommt ein eben fehlgeschlagener Remux noch einen zweiten Versuch.
     """
     ts_files = sorted(out_dir.glob("*.ts"), key=lambda f: f.stat().st_mtime, reverse=True)
+    new_files = [f for f in ts_files if f not in (known or ())]
+    if known is not None and new_files:
+        return new_files[0]
+    if only_new:
+        ts_files = new_files
     if not ts_files:
         logger.warning(
             f"Kein .ts-File für {channel} in {out_dir} gefunden - "
@@ -298,10 +353,15 @@ def _latest_ts_file(out_dir, channel: str):
     return latest_file
 
 
-def _discard_recording(out_dir, channel: str) -> None:
-    """Löscht den angefangenen .ts-Teil einer per --skip abgebrochenen Aufnahme."""
+def _discard_recording(out_dir, channel: str, known=None) -> None:
+    """
+    Löscht den angefangenen .ts-Teil einer per --skip abgebrochenen Aufnahme -
+    nie eine schon vorher vorhandene Datei (known), z.B. eine Aufnahme, deren
+    Remux kurz zuvor fehlgeschlagen ist.
+    """
     try:
-        latest_file = _latest_ts_file(out_dir, channel)
+        latest_file = _latest_ts_file(out_dir, channel, known, only_new=True)
+
         if latest_file is not None:
             latest_file.unlink(missing_ok=True)
             logger.info(f"🗑️ Abgebrochene Aufnahme verworfen: {latest_file.name}")
@@ -309,16 +369,81 @@ def _discard_recording(out_dir, channel: str) -> None:
         logger.warning(f"Konnte abgebrochene Aufnahme für {channel} nicht löschen: {e}")
 
 
-def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
+def _run_ffmpeg(cmd: list, should_abort=None) -> int | None:
+    """
+    Führt ffmpeg aus und liefert den Exit-Code. Mit should_abort (Callable)
+    wird etwa sekündlich geprüft, ob abgebrochen werden soll; dann Rückgabe None.
+    """
+    if should_abort is None:
+        return subprocess.run(cmd, check=False).returncode
+    proc = subprocess.Popen(cmd)
+    try:
+        while True:
+            try:
+                return proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                if should_abort():
+                    return None
+    finally:
+        if proc.poll() is None:
+            _stop_process(proc, timeout=5)
+
+
+def _recover_leftovers(out_dir, channel: str, cfg: dict, retry_at: dict, should_abort) -> None:
+    """
+    Remuxt .ts-Dateien früherer Läufe (Dienst-Stop während Aufnahme oder Remux,
+    fehlgeschlagener Remux). Läuft nur, während der Kanal nicht aufgenommen
+    wird; geht er live oder stoppt der Dienst, bricht should_abort ab und die
+    .ts bleibt für den nächsten Versuch liegen. retry_at merkt sich je Datei,
+    ab wann ein Fehlschlag erneut versucht wird.
+    """
+    now = time.time()
+    leftovers = []
+    for ts_file in sorted(out_dir.glob("*.ts")):
+        st = ts_file.stat()
+        # Nur eigene Aufnahmen (Name beginnt mit Datum_Uhrzeit), nichts Leeres
+        # und nichts, woran gerade noch jemand schreiben könnte
+        if (
+            re.match(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}", ts_file.name)
+            and st.st_size > 0
+            and now - st.st_mtime >= LEFTOVER_MIN_AGE
+            and time.monotonic() >= retry_at.get(ts_file, 0)
+        ):
+            leftovers.append(ts_file)
+    # Bei gesetztem Skip nicht: die .ts könnte der zu verwerfende Teil sein
+    if not leftovers or skip.is_requested(channel.lower()):
+        return
+
+    lock_file = out_dir / ".record.lock"
+    with open(lock_file, "a+") as lock_fd:
+        if HAS_FCNTL:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return  # andere Instanz nimmt gerade auf
+        try:
+            for ts_file in leftovers:
+                if should_abort():
+                    return
+                logger.info(f"♻️ Hole liegengebliebene Aufnahme nach: {ts_file.name}")
+                if not _remux_recording(out_dir, channel, cfg, ts_file=ts_file, should_abort=should_abort):
+                    retry_at[ts_file] = time.monotonic() + LEFTOVER_RETRY_SEC
+        finally:
+            lock_file.unlink(missing_ok=True)
+
+
+def _remux_recording(out_dir, channel: str, cfg: dict, known=None, ts_file=None, should_abort=None) -> bool:
     """
     Remuxt die zuletzt geschriebene .ts-Aufnahme von channel verlustfrei nach
     .mkv (Name laut filename_pattern), setzt Container-Tags und xattrs und
-    löscht danach die .ts-Datei. Fehler werden nur geloggt.
+    löscht danach die .ts-Datei. Fehler werden nur geloggt. Mit ts_file wird
+    genau diese Datei verarbeitet (siehe _recover_leftovers()). Rückgabe False
+    nur bei einem Fehlschlag, nicht bei Abbruch durch should_abort.
     """
     try:
-        latest_file = _latest_ts_file(out_dir, channel)
+        latest_file = ts_file or _latest_ts_file(out_dir, channel, known)
         if latest_file is None:
-            return
+            return True
 
         date_str, time_str, parsed_channel, category, full_title = (
             _parse_recorded_filename(latest_file.stem, channel)
@@ -346,22 +471,38 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             dt_obj = datetime.now(UTC)
             start_utc = None
 
+        filename_pattern = cfg["filename_pattern"]
         try:
-            target_filename = cfg["filename_pattern"].format(
+            target_filename = filename_pattern.format(
                 time=dt_obj,
                 channel=parsed_channel,
                 author=parsed_channel,  # Alias für Streamlink-Kompatibilität
                 title=safe_title,
                 category=category
             )
-        except (KeyError, ValueError) as e:
+        except (LookupError, ValueError, AttributeError, TypeError) as e:
             logger.warning(f"Fehler beim Formatieren von filename_pattern ({e}). Nutze Fallback-Name.")
+
+            filename_pattern = ".mkv"
             target_filename = f"{date_str}_{time_str}_{parsed_channel}_{category}_{safe_title}.mkv"
 
-        # Falls das Pattern keine Endung hat, erzwinge .mkv
+        # Falls das Pattern keine Endung hat, erzwinge .mkv. Geprüft wird das
+        # Pattern, nicht der fertige Name: ein Punkt im Titel ("Rank 1. Los
+        # gehts") zählte sonst als Endung, und ffmpeg kennt dafür kein Format.
+        if not re.search(r"\.[A-Za-z0-9]+$", filename_pattern):
+            target_filename += ".mkv"
         final_target_path = out_dir / target_filename
-        if not final_target_path.suffix:
-            final_target_path = final_target_path.with_suffix(".mkv")
+        final_target_path = _unique_target_path(final_target_path)
+
+        # ffmpeg schreibt erst in eine versteckte Datei (fetchbridge ignoriert
+        # Namen mit führendem Punkt), umbenannt wird nur nach vollständigem Remux.
+        # Sonst bliebe bei einem Abbruch (Dienst-Stop, Platte voll) eine
+        # abgeschnittene Aufnahme unter dem endgültigen Namen in der Pipeline.
+        # Reste eines hart abgebrochenen Remux räumt der nächste Lauf hier weg
+        # (die .ts dazu existiert noch).
+        for leftover in out_dir.glob(f"{REMUX_TMP_PREFIX}*"):
+            leftover.unlink(missing_ok=True)
+        tmp_path = out_dir / f"{REMUX_TMP_PREFIX}{date_str}_{time_str}{final_target_path.suffix}"
 
         meta_date_compact = date_str.replace("-", "") if date_str else "00000000"
         # Aufnahmestart mit Uhrzeit (wird in MKV zu DateUTC; yt-upload liest es als
@@ -385,12 +526,13 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             # Start-Timecode (lokale Zeit wie im Dateinamen, Frames immer 00) - wird
             # z.B. bei "ffmpeg -i x.mkv -c copy x.mov" zur tmcd-Timecode-Spur.
             *(["-timecode", f"{dt_obj:%H:%M:%S}:00"] if start_utc else []),
-            "-map", "0:v",
+            "-map", "0:v?",  # optional: Qualität "audio_only" hat keine Videospur
+
             "-map", "0:a?",
             "-c", "copy",
             # MOV/MP4 verwerfen sonst eigene Tags wie RECORDING_START und PURL
             *(["-movflags", "use_metadata_tags"] if final_target_path.suffix.lower() in MOV_SUFFIXES else []),
-            str(final_target_path)
+            str(tmp_path)
         ]
 
         if cfg["use_ionice"] and shutil.which("ionice"):
@@ -398,12 +540,23 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             # nichts anderes (v.a. laufende Aufnahmen anderer Kanäle) es braucht.
             ffmpeg_cmd = ["ionice", "-c3"] + ffmpeg_cmd
 
-        ff_proc = subprocess.run(ffmpeg_cmd, check=False)
-        if ff_proc.returncode == 0:
-            if latest_file.exists():
-                latest_file.unlink()
+        returncode = _run_ffmpeg(ffmpeg_cmd, should_abort)
+        if returncode is None:
+            tmp_path.unlink(missing_ok=True)
+            logger.info(f"Nachholen von {latest_file.name} unterbrochen (Kanal live oder Dienst-Stop), später erneut.")
+        elif returncode != 0:
+            tmp_path.unlink(missing_ok=True)
+            logger.warning(
+                f"FFmpeg-Remuxing für {channel} fehlgeschlagen (Exit-Code {returncode}) - "
+                f"Rohaufnahme bleibt erhalten: {latest_file}"
+            )
+            return False
+        else:
+            _make_group_writable(tmp_path)
+            # Erst nach erfolgreichem Umbenennen die .ts löschen
+            tmp_path.rename(final_target_path)
+            latest_file.unlink(missing_ok=True)
             logger.info(f"✅ Erfolgreich remuxed: {final_target_path.name}")
-            _make_group_writable(final_target_path)
             _write_xattrs(final_target_path, {
                 "user.dublincore.title": meta_title,
                 "user.dublincore.contributor": parsed_channel,
@@ -413,6 +566,8 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             })
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         logger.warning(f"Fehler beim FFmpeg-Remuxing für {channel}: {e}")
+        return False
+    return True
 
 
 def _monitor_recording(proc: subprocess.Popen, url: str, channel: str, cfg: dict,
@@ -455,12 +610,16 @@ def _monitor_recording(proc: subprocess.Popen, url: str, channel: str, cfg: dict
 
         if (
             cfg["split_on_title_change"]
-            and last_title is not None
             and (time.monotonic() - last_title_check) >= cfg["title_check_interval"]
         ):
             last_title_check = time.monotonic()
             info = get_stream_info(url, cfg)
-            if info and info["online"] and (
+            if last_title is None:
+                # Referenz beim Start nicht zu bekommen (API kurz gestört) -> jetzt nachholen
+                if info and info["online"]:
+                    last_title, last_category = info["title"], info["category"]
+            elif info and info["online"] and (
+
                 info["title"] != last_title or info["category"] != last_category
             ):
                 logger.info(
@@ -497,8 +656,12 @@ def _start_streamlink(url: str, quality: str, channel: str, out_pattern: str, cf
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        # Ein nicht dekodierbares Byte würde sonst den Lese-Thread beenden; die
+        # Pipe läuft dann voll und streamlink bleibt mitten in der Aufnahme stehen.
+        encoding="utf-8",
+        errors="replace",
         bufsize=1
+
     )
     threading.Thread(target=_pump_subprocess_output, args=(proc, channel), daemon=True).start()
     return proc
@@ -519,7 +682,30 @@ def _skip_active(channel: str, url: str, cfg: dict) -> bool:
     return skip.should_skip(channel, _current_stream_id(url, cfg))
 
 
+# Aktuelle Qualität je Kanal-URL, gepflegt von daemon.sync_processes(): eine
+# Änderung in der Config gilt so ab der nächsten Aufnahme, ohne die laufende
+# abzubrechen.
+channel_quality: dict[str, str] = {}
+
+
+def _abort_when_live(url: str, cfg: dict, stop_event: threading.Event):
+    """Callable für _recover_leftovers(): True bei Dienst-Stop oder sobald der Kanal live ist (Abfrage alle sleep_interval)."""
+    last_check = time.monotonic()
+
+    def should_abort() -> bool:
+        nonlocal last_check
+        if stop_event.is_set():
+            return True
+        if time.monotonic() - last_check < cfg["sleep_interval"]:
+            return False
+        last_check = time.monotonic()
+        return check_stream_online(url, cfg)
+
+    return should_abort
+
+
 def record_loop(url: str, quality: str, stop_event: threading.Event):
+
     channel = url.rstrip("/").split("/")[-1]
     # Marker-Dateien sind kleingeschrieben (Twitch-Logins sind case-insensitive)
     skip_channel = channel.lower()
@@ -529,39 +715,65 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
     cfg = config.load_config()
     last_outer_cfg_hash, _ = config.get_config_hash()
 
+    # Zuletzt gemeldeter Fehler: ein Dauerzustand wird nur einmal geloggt statt bei jedem Poll
+    last_error = None
+    retry_at: dict = {}  # siehe _recover_leftovers()
+
     while not stop_event.is_set():
-        current_outer_cfg_hash, _ = config.get_config_hash()
-        if current_outer_cfg_hash != last_outer_cfg_hash:
-            last_outer_cfg_hash = current_outer_cfg_hash
-            cfg = config.load_config()
+        try:
+            current_outer_cfg_hash, _ = config.get_config_hash()
+            if current_outer_cfg_hash != last_outer_cfg_hash:
+                last_outer_cfg_hash = current_outer_cfg_hash
+                cfg = config.load_config()
 
-        sleep_interval = cfg["sleep_interval"]
-        out_dir = cfg["storage_dir"] / channel
-        _ensure_channel_dir(out_dir)
-        lock_file = out_dir / ".record.lock"
+            sleep_interval = cfg["sleep_interval"]
+            out_dir = cfg["storage_dir"] / channel
+            _ensure_channel_dir(out_dir)
+            lock_file = out_dir / ".record.lock"
 
-        if check_stream_online(url, cfg):
-            if _skip_active(skip_channel, url, cfg):
-                time.sleep(sleep_interval)
-                continue
+            record = check_stream_online(url, cfg) and not _skip_active(skip_channel, url, cfg)
+            if not record:
+                _recover_leftovers(out_dir, channel, cfg, retry_at, _abort_when_live(url, cfg, stop_event))
+        except Exception as e:  # noqa: BLE001 - ein Fehler hier (Speicher kurz nicht eingehängt, streamlink fehlt, ...) würde den Überwachungs-Thread beenden; er wird erst bei der nächsten Config-Änderung neu gestartet, der Kanal bliebe bis dahin unbemerkt unüberwacht
+            if str(e) != last_error:
+                last_error = str(e)
+                logger.warning(f"Prüfung für {channel} fehlgeschlagen, versuche es weiter: {e}")
+            stop_event.wait(cfg["sleep_interval"])
+            continue
 
+        if not record:
+            last_error = None
+
+        if record:
             lock_fd = None
             if HAS_FCNTL:
                 try:
                     lock_fd = open(lock_file, "a+")  # noqa: SIM115
                     fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
+                except OSError as e:
                     if lock_fd is not None and not lock_fd.closed:
                         lock_fd.close()
-                    time.sleep(sleep_interval)
+                    # BlockingIOError = eine andere Instanz nimmt schon auf, alles
+                    # andere (keine Rechte, Platte voll) verhindert die Aufnahme
+                    if not isinstance(e, BlockingIOError) and str(e) != last_error:
+                        last_error = str(e)
+                        logger.warning(f"{channel} ist live, wird aber nicht aufgenommen - Lock-Datei nicht nutzbar: {e}")
+                    stop_event.wait(sleep_interval)
                     continue
 
             outcome = ENDED
             try:
                 logger.info(f"🔴 Starte Aufzeichnung für Kanal: {channel}")
+                last_error = None
+                known_ts = set(out_dir.glob("*.ts"))
                 with config.streamlink_extra_args(cfg) as extra_args:
-                    proc = _start_streamlink(url, quality, channel, _build_out_pattern(out_dir, channel), cfg, extra_args)
-                    outcome, cfg = _monitor_recording(proc, url, channel, cfg, stop_event)
+                    proc = _start_streamlink(url, channel_quality.get(url, quality), channel,
+ _build_out_pattern(out_dir, channel), cfg, extra_args)
+                    try:
+                        outcome, cfg = _monitor_recording(proc, url, channel, cfg, stop_event)
+                    except Exception as e:  # noqa: BLE001 - streamlink darf nie unbeaufsichtigt weiterlaufen; der bisherige Teil wird normal remuxed
+                        logger.warning(f"Unerwarteter Fehler bei der Überwachung für {channel}, beende Aufnahme: {e}")
+                        _stop_process(proc, timeout=10)
 
                 if outcome == SKIPPED:
                     # Sofort an den laufenden Stream binden (der läuft ja noch),
@@ -573,13 +785,13 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                     # Marker inzwischen per --unskip entfernt -> Teil lieber behalten
                     if marker is None or marker["keep"]:
                         logger.info(f"⏹️ Aufzeichnung für {channel} abgebrochen (Skip). Remuxe bisherigen Teil...")
-                        _remux_recording(out_dir, channel, cfg)
+                        _remux_recording(out_dir, channel, cfg, known_ts)
                     else:
-                        _discard_recording(out_dir, channel)
+                        _discard_recording(out_dir, channel, known_ts)
                 else:
                     logger.info(f"⏹️ Aufzeichnung beendet für Kanal: {channel}. Remuxe Datei...")
                     time.sleep(2)
-                    _remux_recording(out_dir, channel, cfg)
+                    _remux_recording(out_dir, channel, cfg, known_ts)
 
             except Exception as e:  # noqa: BLE001 - Top-Level-Boundary für den gesamten Aufnahme-Zyklus (Streamlink-Start, Monitoring, Remux); jeder Fehler hier darf den Überwachungs-Thread für diesen Kanal nicht dauerhaft beenden
                 logger.warning(f"Unerwarteter Fehler bei der Aufnahme für {channel}: {e}")
@@ -608,6 +820,6 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                 logger.info(f"▶️ Starte nächsten Aufnahme-Abschnitt für Kanal: {channel}")
                 continue
 
-            time.sleep(30)
+            stop_event.wait(30)
 
-        time.sleep(sleep_interval)
+        stop_event.wait(sleep_interval)
