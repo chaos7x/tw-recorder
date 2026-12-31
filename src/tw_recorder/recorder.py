@@ -535,12 +535,16 @@ def _monitor_recording(proc: subprocess.Popen, url: str, channel: str, cfg: dict
 
         if (
             cfg["split_on_title_change"]
-            and last_title is not None
             and (time.monotonic() - last_title_check) >= cfg["title_check_interval"]
         ):
             last_title_check = time.monotonic()
             info = get_stream_info(url, cfg)
-            if info and info["online"] and (
+            if last_title is None:
+                # Referenz beim Start nicht zu bekommen (API kurz gestört) -> jetzt nachholen
+                if info and info["online"]:
+                    last_title, last_category = info["title"], info["category"]
+            elif info and info["online"] and (
+
                 info["title"] != last_title or info["category"] != last_category
             ):
                 logger.info(

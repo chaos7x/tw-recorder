@@ -629,7 +629,36 @@ class TestMonitorRecording:
         assert outcome == recorder.SPLIT
         assert proc.terminated
 
-    def test_skip_marker_terminates_process(self, recorder, skip, config, tmp_path, monkeypatch):
+    def test_split_works_if_first_title_query_failed(self, recorder, monkeypatch):
+        """War die API beim Aufnahmestart kurz gestört, blieb der Split für den ganzen Stream aus."""
+        import threading
+
+        infos = iter([
+            None,
+            {"online": True, "title": "A", "category": "Gaming"},
+            {"online": True, "title": "B", "category": "Gaming"},
+        ])
+        proc = self.FakeProc()
+
+        def info(url, cfg):
+            result = next(infos, "ende")
+            if result == "ende":
+                proc.terminated = True
+                return None
+            return result
+
+        monkeypatch.setattr(recorder, "get_stream_info", info)
+        polls = iter([None] * 5)
+        monkeypatch.setattr(proc, "poll", lambda: next(polls, 0))
+        monkeypatch.setattr(recorder.time, "sleep", lambda s: None)
+        cfg = {"sleep_interval": 60, "split_on_title_change": True, "title_check_interval": 0}
+
+        outcome, _ = recorder._monitor_recording(proc, "https://twitch.tv/chan", "chan", cfg, threading.Event())
+
+        assert outcome == recorder.SPLIT
+
+    def test_skip_marker_terminates_process(self
+, recorder, skip, config, tmp_path, monkeypatch):
         import threading
 
         monkeypatch.setattr(config, "SKIP_DIR", tmp_path)
