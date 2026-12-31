@@ -384,8 +384,9 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
                 title=safe_title,
                 category=category
             )
-        except (KeyError, ValueError) as e:
+        except (LookupError, ValueError, AttributeError, TypeError) as e:
             logger.warning(f"Fehler beim Formatieren von filename_pattern ({e}). Nutze Fallback-Name.")
+
             filename_pattern = ".mkv"
             target_filename = f"{date_str}_{time_str}_{parsed_channel}_{category}_{safe_title}.mkv"
 

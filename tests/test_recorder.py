@@ -562,7 +562,18 @@ class TestRemuxRecording:
         assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
 
 
+    @pytest.mark.parametrize("pattern", ["{}.mkv", "{0}_{title}.mkv", "{title.foo}.mkv", "{unbekannt}.mkv", "{title"])
+    def test_broken_pattern_uses_fallback_name(self, recorder, tmp_path, monkeypatch, pattern):
+        (tmp_path / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts").write_bytes(b"data")
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        recorder._remux_recording(tmp_path, "chan", {"filename_pattern": pattern, "use_ionice": False})
+
+        assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_20-00-00_chan_Gaming_Title.mkv"]
+
+
 class TestMonitorRecording:
+
 
 
     class FakeProc:
