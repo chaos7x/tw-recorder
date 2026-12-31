@@ -297,7 +297,14 @@ def _build_meta_title(channel: str, category: str, full_title: str, date_str: st
     if len(meta_title) <= 95:
         return meta_title
 
+    # Langer Kategoriename: auch die Kategorie kürzen, sonst sprengt schon der
+    # Rahmen ohne Titel die 95 Zeichen
+    max_category_len = 95 - len(f"{channel} - : ...{suffix}")
+    if len(category) > max_category_len:
+        prefix = f"{channel} - {category[:max_category_len].strip()}: "
+
     max_title_len = 95 - len(prefix) - len(suffix) - 3
+
     clean_title = clean_title[:max_title_len].strip() + "..." if max_title_len > 0 else "..."
     return f"{prefix}{clean_title}{suffix}"
 

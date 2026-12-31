@@ -348,7 +348,14 @@ class TestBuildMetaTitle:
         assert meta_title.endswith("... (2026-09-23)")
 
 
+    def test_long_category_does_not_exceed_95_chars(self, recorder):
+        meta_title = recorder._build_meta_title("c" * 25, "K" * 70, "Titel", "2026-09-23")
+        assert len(meta_title) <= 95
+        assert meta_title.endswith("... (2026-09-23)")
+
+
 class TestRemuxRecording:
+
     def _cfg(self):
         return {"filename_pattern": "{time:%Y-%m-%d}_{channel}_{category}_{title}.mkv", "use_ionice": False}
 
