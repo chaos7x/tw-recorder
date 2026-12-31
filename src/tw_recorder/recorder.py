@@ -402,11 +402,13 @@ def _recover_leftovers(out_dir, channel: str, cfg: dict, retry_at: dict, should_
     for ts_file in sorted(out_dir.glob("*.ts")):
         st = ts_file.stat()
         # Nur eigene Aufnahmen (Name beginnt mit Datum_Uhrzeit), nichts Leeres
-        # und nichts, woran gerade noch jemand schreiben könnte
+        # und nichts, woran gerade noch jemand schreiben könnte. abs(): ein Datum
+        # weit in der Zukunft (Uhr ging vor) heißt ebenfalls, dass niemand mehr
+        # schreibt - jeder Schreibzugriff würde es auf jetzt setzen.
         if (
             re.match(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}", ts_file.name)
             and st.st_size > 0
-            and now - st.st_mtime >= LEFTOVER_MIN_AGE
+            and abs(now - st.st_mtime) >= LEFTOVER_MIN_AGE
             and time.monotonic() >= retry_at.get(ts_file, 0)
         ):
             leftovers.append(ts_file)

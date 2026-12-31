@@ -54,7 +54,10 @@ def run_healthcheck() -> int:
 
     age = time.time() - st.st_mtime
 
-    if age > config.HEALTH_STALE_SECONDS:
+    # abs(): ein Heartbeat aus der Zukunft (Uhr wurde zurückgestellt) hielte einen
+    # toten Dämon sonst beliebig lange "gesund". Ein lebender überschreibt ihn
+    # nach wenigen Sekunden.
+    if abs(age) > config.HEALTH_STALE_SECONDS:
         print(f"UNHEALTHY: Heartbeat ist {age:.0f}s alt (Limit: {config.HEALTH_STALE_SECONDS}s).")
         return 1
 

@@ -36,6 +36,18 @@ class TestWriteHeartbeatAndHealthcheck:
 
         assert healthcheck.run_healthcheck() == 1
 
+    def test_heartbeat_from_the_future_is_unhealthy(self, healthcheck, config, tmp_path, monkeypatch):
+        """Nach dem Zurückstellen der Uhr galt ein toter Dämon sonst weiter als gesund."""
+        health_file = tmp_path / "recorder.health"
+        monkeypatch.setattr(config, "HEALTH_FILE", health_file)
+        monkeypatch.setattr(config, "HEALTH_STALE_SECONDS", 60)
+
+        healthcheck.write_heartbeat()
+        future = time.time() + 3600
+        os.utime(health_file, (future, future))
+
+        assert healthcheck.run_healthcheck() == 1
+
     def test_write_heartbeat_does_not_raise_if_unwritable(self, healthcheck, config, tmp_path, monkeypatch):
         """Ein Healthcheck-Problem darf den Recorder nicht zum Absturz bringen."""
         monkeypatch.setattr(config, "HEALTH_FILE", tmp_path / "missing-dir" / "recorder.health")
