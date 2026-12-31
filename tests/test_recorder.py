@@ -782,3 +782,19 @@ class TestStopProcess:
             proc.stdout.readline()
             recorder._stop_process(proc, timeout=0.2)
             assert proc.returncode is not None
+
+
+class TestStartStreamlink:
+    def test_undecodable_output_does_not_block_streamlink(self, recorder, tmp_path, monkeypatch):
+        """Ungültiges UTF-8 beendete den Lese-Thread, danach blockierte streamlink an der vollen Pipe."""
+        fake = tmp_path / "streamlink"
+        fake.write_text("#!/bin/sh\nprintf 'Titel \\377\\n'\nhead -c 300000 /dev/zero | tr '\\0' x\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+        proc = recorder._start_streamlink("url", "best", "chan", "out", {"streamlink_loglevel": "info"}, [])
+        try:
+            assert proc.wait(timeout=5) == 0
+        finally:
+            proc.kill()
+            proc.wait()

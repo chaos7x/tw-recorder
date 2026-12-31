@@ -577,8 +577,12 @@ def _start_streamlink(url: str, quality: str, channel: str, out_pattern: str, cf
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        # Ein nicht dekodierbares Byte würde sonst den Lese-Thread beenden; die
+        # Pipe läuft dann voll und streamlink bleibt mitten in der Aufnahme stehen.
+        encoding="utf-8",
+        errors="replace",
         bufsize=1
+
     )
     threading.Thread(target=_pump_subprocess_output, args=(proc, channel), daemon=True).start()
     return proc
