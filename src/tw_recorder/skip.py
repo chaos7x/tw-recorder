@@ -91,6 +91,13 @@ def read_marker(channel: str) -> dict | None:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
         return None
+    except PermissionError as e:
+        # Marker ist da, nur nicht lesbar (z.B. von root mit umask 077 angelegt):
+        # wie eine kaputte Datei als ungebundenen Skip werten. Mit None würde
+        # die Aufnahme im Sekundentakt gestartet und wieder abgebrochen.
+        logger.debug(f"Skip-Marker {path} nicht lesbar ({e}), werte ihn als ungebundenen Skip.")
+        return {"stream_id": UNBOUND, "keep": False, "created": None}
+
     except OSError as e:
         logger.debug(f"Skip-Marker {path} nicht lesbar: {e}")
         return None
