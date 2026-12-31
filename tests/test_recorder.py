@@ -839,6 +839,21 @@ class TestRecordLoop:
 
         assert caplog.text.count("Lock-Datei nicht nutzbar") == 1
 
+    def test_stop_interrupts_waiting_between_polls(self, recorder, config, monkeypatch, loop):
+        """Jeder Dienst-Stop dauerte die vollen 10s, weil wartende Kanäle das Stop-Signal erst nach sleep_interval sahen."""
+        import threading
+
+        cfg = config.load_config() | {"sleep_interval": 3}
+        monkeypatch.setattr(config, "load_config", lambda: cfg)
+        monkeypatch.setattr(recorder.time, "sleep", threading.Event().wait)  # echtes Warten
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: False)
+        thread = threading.Thread(target=recorder.record_loop, args=(self.URL, "best", loop), daemon=True)
+        thread.start()
+        thread.join(0.2)
+        loop.set()
+        thread.join(1)
+        assert not thread.is_alive()
+
 
 class TestStopProcess:
     def test_killed_process_is_reaped(self, recorder):

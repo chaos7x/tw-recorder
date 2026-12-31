@@ -640,9 +640,10 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
             stop_event.wait(cfg["sleep_interval"])
             continue
 
+        if not record:
+            last_error = None
+
         if record:
-
-
             lock_fd = None
             if HAS_FCNTL:
                 try:
@@ -656,13 +657,13 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                     if not isinstance(e, BlockingIOError) and str(e) != last_error:
                         last_error = str(e)
                         logger.warning(f"{channel} ist live, wird aber nicht aufgenommen - Lock-Datei nicht nutzbar: {e}")
-
-                    time.sleep(sleep_interval)
+                    stop_event.wait(sleep_interval)
                     continue
 
             outcome = ENDED
             try:
                 logger.info(f"🔴 Starte Aufzeichnung für Kanal: {channel}")
+                last_error = None
                 known_ts = set(out_dir.glob("*.ts"))
                 with config.streamlink_extra_args(cfg) as extra_args:
                     proc = _start_streamlink(url, quality, channel, _build_out_pattern(out_dir, channel), cfg, extra_args)
@@ -718,6 +719,6 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                 logger.info(f"▶️ Starte nächsten Aufnahme-Abschnitt für Kanal: {channel}")
                 continue
 
-            time.sleep(30)
+            stop_event.wait(30)
 
-        time.sleep(sleep_interval)
+        stop_event.wait(sleep_interval)
