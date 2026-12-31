@@ -4,7 +4,6 @@ import contextlib
 import logging
 import os
 import re
-
 import shutil
 import subprocess
 import threading
@@ -66,7 +65,6 @@ def _pump_subprocess_output(proc: subprocess.Popen, channel: str) -> None:
         pass
     finally:
         proc.stdout.close()
-
 
 
 def _parse_recorded_filename(full_stem: str, channel: str) -> tuple[str, str, str, str, str]:
@@ -418,7 +416,6 @@ def _remux_recording(out_dir, channel: str, cfg: dict, known=None) -> None:
             filename_pattern = ".mkv"
             target_filename = f"{date_str}_{time_str}_{parsed_channel}_{category}_{safe_title}.mkv"
 
-
         # Falls das Pattern keine Endung hat, erzwinge .mkv. Geprüft wird das
         # Pattern, nicht der fertige Name: ein Punkt im Titel ("Rank 1. Los
         # gehts") zählte sonst als Endung, und ffmpeg kennt dafür kein Format.
@@ -426,7 +423,6 @@ def _remux_recording(out_dir, channel: str, cfg: dict, known=None) -> None:
             target_filename += ".mkv"
         final_target_path = out_dir / target_filename
         final_target_path = _unique_target_path(final_target_path)
-
 
         # ffmpeg schreibt erst in eine versteckte Datei (fetchbridge ignoriert
         # Namen mit führendem Punkt), umbenannt wird nur nach vollständigem Remux.
@@ -700,7 +696,6 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                     logger.info(f"⏹️ Aufzeichnung beendet für Kanal: {channel}. Remuxe Datei...")
                     time.sleep(2)
                     _remux_recording(out_dir, channel, cfg, known_ts)
-
 
             except Exception as e:  # noqa: BLE001 - Top-Level-Boundary für den gesamten Aufnahme-Zyklus (Streamlink-Start, Monitoring, Remux); jeder Fehler hier darf den Überwachungs-Thread für diesen Kanal nicht dauerhaft beenden
                 logger.warning(f"Unerwarteter Fehler bei der Aufnahme für {channel}: {e}")

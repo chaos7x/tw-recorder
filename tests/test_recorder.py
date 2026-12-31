@@ -15,7 +15,6 @@ import os
 import shutil
 import stat
 import subprocess
-
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -347,7 +346,6 @@ class TestBuildMetaTitle:
         assert meta_title.startswith("chan - Gaming: ")
         assert meta_title.endswith("... (2026-09-23)")
 
-
     def test_long_category_does_not_exceed_95_chars(self, recorder):
         meta_title = recorder._build_meta_title("c" * 25, "K" * 70, "Titel", "2026-09-23")
         assert len(meta_title) <= 95
@@ -477,7 +475,6 @@ class TestRemuxRecording:
 
         assert ts_file.exists()
 
-
     def test_existing_target_is_not_overwritten_and_ts_not_lost(self, recorder, tmp_path, monkeypatch):
         """
         Zwei Aufnahmen mit gleichem Zielnamen (z.B. Abbruch + Neustart in derselben
@@ -529,7 +526,6 @@ class TestRemuxRecording:
         recorder._remux_recording(tmp_path, "chan", self._cfg())
         assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
 
-
     @pytest.mark.parametrize("title", ["Rank 1. Los gehts", "Patch v1.2", "Hallo...", "ohne Punkt"])
     def test_dot_in_title_is_not_taken_for_the_extension(self, recorder, tmp_path, monkeypatch, title):
         """Pattern ohne Endung (so im README): ein Punkt im Titel ergab ein für ffmpeg unbekanntes Format."""
@@ -539,7 +535,6 @@ class TestRemuxRecording:
         recorder._remux_recording(tmp_path, "chan", {"filename_pattern": "{channel}_{title}", "use_ionice": False})
 
         assert [p.name for p in tmp_path.iterdir()] == [f"chan_{title.replace(' ', '_')}.mkv"]
-
 
     def test_too_long_multibyte_name_is_truncated(self, recorder, tmp_path, monkeypatch):
         """streamlink kürzt die .ts auf 255 Bytes, ein längeres filename_pattern scheiterte dann (ENAMETOOLONG)."""
@@ -556,7 +551,6 @@ class TestRemuxRecording:
         assert {p.suffix for p in results} == {".mkv"}
         assert {p.read_bytes() for p in results} == {b"first", b"second"}
 
-
     @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg nicht installiert")
     def test_audio_only_recording_with_real_ffmpeg(self, recorder, tmp_path):
         """Twitch-Qualität audio_only: ohne Videospur brach ffmpeg an "-map 0:v" ab."""
@@ -567,7 +561,6 @@ class TestRemuxRecording:
         recorder._remux_recording(tmp_path, "chan", self._cfg())
 
         assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
-
 
     @pytest.mark.parametrize("pattern", ["{}.mkv", "{0}_{title}.mkv", "{title.foo}.mkv", "{unbekannt}.mkv", "{title"])
     def test_broken_pattern_uses_fallback_name(self, recorder, tmp_path, monkeypatch, pattern):
@@ -580,8 +573,6 @@ class TestRemuxRecording:
 
 
 class TestMonitorRecording:
-
-
 
     class FakeProc:
         def __init__(self):

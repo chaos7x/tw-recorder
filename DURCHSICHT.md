@@ -60,5 +60,5 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert.
 
 ## Werkzeuge
 
-- ruff: ohne Befund. mypy: 5 Meldungen, alle nur fehlende Typangaben.
+- ruff: ohne Befund. mypy: 6 Meldungen, alle nur fehlende Typangaben.
 - pylint: im Wesentlichen `logging-fstring`, `global`, `open` ohne encoding bei der leeren Lock-Datei und das absichtlich breite `except` in `record_loop()`; alle harmlos.

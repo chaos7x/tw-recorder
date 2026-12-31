@@ -352,7 +352,6 @@ class TestBrokenResponses:
         info = twitch_api.get_stream_info("https://twitch.tv/chan", self.CFG)
         assert info is None or info["online"] is False
 
-
     def test_online_check_uses_streamlink_fallback(self, twitch_api, monkeypatch, content):
         monkeypatch.setattr(twitch_api, "get_app_access_token", lambda *a, **k: "token")
         self._patch(twitch_api, monkeypatch, content)

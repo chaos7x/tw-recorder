@@ -35,7 +35,6 @@ def parse_streamers(cfg: dict | None = None):
             # sonst mit AttributeError den ganzen Dämon abstürzen lassen.
             quality = (quality or "").strip() or cfg["default_quality"]
 
-
             # Bereinige sämtliche gängigen Twitch-Präfixe (inkl. www)
             clean_input = raw_url
             prefixes = [
@@ -90,7 +89,6 @@ def sync_processes():
                 if quality != old_quality:
                     logger.info(f"Qualität für {channel} geändert: {old_quality} -> {quality} (ab der nächsten Aufnahme).")
                 continue
-
 
         logger.info(f"Starte Überwachung für Kanal: {channel}")
         stop_event = threading.Event()

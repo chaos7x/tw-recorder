@@ -287,7 +287,6 @@ def load_config():
     # installiert ist (z.B. auf Nicht-Linux-Systemen).
     use_ionice = _get_bool(config, "streamlink", "use_ionice", "USE_IONICE", "true")
 
-
     return {
         "storage_dir": storage_dir,
         "sleep_interval": sleep_interval,
