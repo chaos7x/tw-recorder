@@ -13,11 +13,26 @@ fälschlich im Titel. Die Kategorie wird jetzt in eckigen Klammern kodiert
 
 import os
 import stat
+import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+
+
+def fake_ffmpeg(calls=None, returncode=0):
+    """
+    Ersatz für subprocess.run(ffmpeg ...): kopiert Ein- nach Ausgabe und verhält
+    sich bei vorhandener Zieldatei wie ffmpeg >= 6 (nichts schreiben, Exit-Code 0).
+    """
+    def run(cmd, check):
+        if calls is not None:
+            calls.append(cmd)
+        if "-y" in cmd or not os.path.exists(cmd[-1]):
+            Path(cmd[-1]).write_bytes(Path(cmd[cmd.index("-i") + 1]).read_bytes())
+        return subprocess.CompletedProcess(cmd, returncode)
+    return run
 
 
 class TestParseStartTime:
@@ -340,16 +355,13 @@ class TestRemuxRecording:
         ts_file.write_bytes(b"data")
         calls = []
 
-        class FakeCompleted:
-            returncode = 0
-
-        monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
         monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
         recorder._remux_recording(tmp_path, "chan", self._cfg())
 
         assert len(calls) == 1
-        assert calls[0][-1] == str(tmp_path / "2026-09-23_chan_Just_Chatting_Hello_♥.mkv")
+        assert (tmp_path / "2026-09-23_chan_Just_Chatting_Hello_♥.mkv").read_bytes() == b"data"
         assert "TITLE=chan - Just_Chatting: Hello ♥ (2026-09-23)" in calls[0]
         assert not ts_file.exists()
 
@@ -386,10 +398,7 @@ class TestRemuxRecording:
             ts_file.write_bytes(b"data")
             calls = []
 
-            class FakeCompleted:
-                returncode = 0
-
-            monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+            monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
             monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
             recorder._remux_recording(tmp_path, "chan", self._cfg())
@@ -412,10 +421,7 @@ class TestRemuxRecording:
             ts_file.write_bytes(b"data")
             calls = []
 
-            class FakeCompleted:
-                returncode = 0
-
-            monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+            monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
             monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
             recorder._remux_recording(tmp_path, "chan", self._cfg())
@@ -431,10 +437,7 @@ class TestRemuxRecording:
         (tmp_path / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts").write_bytes(b"data")
         calls = []
 
-        class FakeCompleted:
-            returncode = 0
-
-        monkeypatch.setattr(recorder.subprocess, "run", lambda cmd, check: calls.append(cmd) or FakeCompleted())
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(calls))
         monkeypatch.setattr(recorder, "_write_xattrs", lambda path, attrs: None)
 
         recorder._remux_recording(tmp_path, "chan", {"filename_pattern": pattern, "use_ionice": False})
@@ -476,20 +479,46 @@ class TestRemuxRecording:
         first.write_bytes(b"first")
         (tmp_path / "2026-09-23_20-00-40_chan_[Gaming]_Title.ts").write_bytes(b"second")
 
-        class FakeCompleted:
-            returncode = 0
-
-        def fake_ffmpeg(cmd, check):
-            if "-y" in cmd or not os.path.exists(cmd[-1]):
-                Path(cmd[-1]).write_bytes(Path(cmd[cmd.index("-i") + 1]).read_bytes())
-            return FakeCompleted()
-
-        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg)
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
 
         recorder._remux_recording(tmp_path, "chan", self._cfg())
 
         assert first.read_bytes() == b"first"
         assert (tmp_path / "2026-09-23_chan_Gaming_Title_1.mkv").read_bytes() == b"second"
+
+    @pytest.mark.parametrize("returncode", [1, 255, -15])
+    def test_aborted_ffmpeg_leaves_no_partial_target(self, recorder, tmp_path, monkeypatch, caplog, returncode):
+        """Dienst-Stop/Platte voll: keine abgeschnittene .mkv für fetchbridge, und eine Meldung im Log."""
+        ts_file = tmp_path / "2026-09-23_20-00_chan_[Gaming]_Title.ts"
+        ts_file.write_bytes(b"data")
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg(returncode=returncode))
+
+        with caplog.at_level("WARNING"):
+            recorder._remux_recording(tmp_path, "chan", self._cfg())
+
+        assert list(tmp_path.iterdir()) == [ts_file]
+        assert "fehlgeschlagen" in caplog.text
+
+    def test_output_is_hidden_until_remux_is_complete(self, recorder, tmp_path, monkeypatch):
+        """Wird tw-recorder selbst mitten im Remux gekillt, darf nichts Halbes unter echtem Namen liegen."""
+        ts_file = tmp_path / "2026-09-23_20-00_chan_[Gaming]_Title.ts"
+        ts_file.write_bytes(b"data")
+        seen = []
+
+        def killed(cmd, check):
+            Path(cmd[-1]).write_bytes(b"half")
+            seen.extend(p.name for p in tmp_path.iterdir() if p != ts_file)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(recorder.subprocess, "run", killed)
+        with pytest.raises(KeyboardInterrupt):
+            recorder._remux_recording(tmp_path, "chan", self._cfg())
+        assert seen and all(name.startswith(".") for name in seen)
+
+        # der nächste Remux räumt den Rest weg
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+        recorder._remux_recording(tmp_path, "chan", self._cfg())
+        assert [p.name for p in tmp_path.iterdir()] == ["2026-09-23_chan_Gaming_Title.mkv"]
 
 
 class TestMonitorRecording:

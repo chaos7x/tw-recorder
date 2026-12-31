@@ -28,7 +28,12 @@ logger = logging.getLogger(__name__)
 # Zielendungen (filename_pattern), für die ffmpeg den MOV/MP4-Muxer nutzt
 MOV_SUFFIXES = {".mov", ".mp4", ".m4v"}
 
+# Versteckter Arbeitsname während des Remux (im selben Verzeichnis, damit das
+# anschließende Umbenennen atomar ist)
+REMUX_TMP_PREFIX = ".tw-recorder-remux_"
+
 # Ergebnis von _monitor_recording(): warum die Aufnahme endete
+
 ENDED = "ended"   # Stream-Ende, streamlink-Abbruch oder Stop-Signal
 SPLIT = "split"   # Titel-/Kategorieänderung (split_on_title_change)
 SKIPPED = "skip"  # `tw-recorder --skip KANAL` (siehe skip.py)
@@ -381,6 +386,16 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
         final_target_path = _unique_target_path(final_target_path)
 
 
+        # ffmpeg schreibt erst in eine versteckte Datei (fetchbridge ignoriert
+        # Namen mit führendem Punkt), umbenannt wird nur nach vollständigem Remux.
+        # Sonst bliebe bei einem Abbruch (Dienst-Stop, Platte voll) eine
+        # abgeschnittene Aufnahme unter dem endgültigen Namen in der Pipeline.
+        # Reste eines hart abgebrochenen Remux räumt der nächste Lauf hier weg
+        # (die .ts dazu existiert noch).
+        for leftover in out_dir.glob(f"{REMUX_TMP_PREFIX}*"):
+            leftover.unlink(missing_ok=True)
+        tmp_path = out_dir / f"{REMUX_TMP_PREFIX}{date_str}_{time_str}{final_target_path.suffix}"
+
         meta_date_compact = date_str.replace("-", "") if date_str else "00000000"
         # Aufnahmestart mit Uhrzeit (wird in MKV zu DateUTC; yt-upload liest es als
         # Startzeit), ohne parsebaren Dateinamen bleibt es beim reinen Datum.
@@ -408,7 +423,7 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             "-c", "copy",
             # MOV/MP4 verwerfen sonst eigene Tags wie RECORDING_START und PURL
             *(["-movflags", "use_metadata_tags"] if final_target_path.suffix.lower() in MOV_SUFFIXES else []),
-            str(final_target_path)
+            str(tmp_path)
         ]
 
         if cfg["use_ionice"] and shutil.which("ionice"):
@@ -417,11 +432,18 @@ def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
             ffmpeg_cmd = ["ionice", "-c3"] + ffmpeg_cmd
 
         ff_proc = subprocess.run(ffmpeg_cmd, check=False)
-        if ff_proc.returncode == 0:
-            if latest_file.exists():
-                latest_file.unlink()
+        if ff_proc.returncode != 0:
+            tmp_path.unlink(missing_ok=True)
+            logger.warning(
+                f"FFmpeg-Remuxing für {channel} fehlgeschlagen (Exit-Code {ff_proc.returncode}) - "
+                f"Rohaufnahme bleibt erhalten: {latest_file}"
+            )
+        else:
+            _make_group_writable(tmp_path)
+            # Erst nach erfolgreichem Umbenennen die .ts löschen
+            tmp_path.rename(final_target_path)
+            latest_file.unlink(missing_ok=True)
             logger.info(f"✅ Erfolgreich remuxed: {final_target_path.name}")
-            _make_group_writable(final_target_path)
             _write_xattrs(final_target_path, {
                 "user.dublincore.title": meta_title,
                 "user.dublincore.contributor": parsed_channel,
