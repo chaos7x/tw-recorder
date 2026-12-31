@@ -32,7 +32,11 @@ MOV_SUFFIXES = {".mov", ".mp4", ".m4v"}
 # anschließende Umbenennen atomar ist)
 REMUX_TMP_PREFIX = ".tw-recorder-remux_"
 
+# Maximale Länge eines Dateinamens in Bytes (nicht Zeichen) auf ext4/ZFS/btrfs/xfs/UFS
+NAME_MAX_BYTES = 255
+
 # Ergebnis von _monitor_recording(): warum die Aufnahme endete
+
 
 ENDED = "ended"   # Stream-Ende, streamlink-Abbruch oder Stop-Signal
 SPLIT = "split"   # Titel-/Kategorieänderung (split_on_title_change)
@@ -122,14 +126,18 @@ def _unique_target_path(target):
     ein Zähler angehängt ("name_1.mkv"). Nötig, weil ffmpeg eine vorhandene
     Datei ohne -y nicht überschreibt, sich ab Version 6 dabei aber mit
     Exit-Code 0 beendet - die .ts würde dann als "erfolgreich remuxed"
-    gelöscht, obwohl nichts geschrieben wurde.
+    gelöscht, obwohl nichts geschrieben wurde. Zu lange Namen (z.B. japanische
+    oder kyrillische Titel) werden auf NAME_MAX_BYTES gekürzt.
     """
-    candidate = target
-    counter = 1
-    while os.path.lexists(candidate):
-        candidate = target.with_name(f"{target.stem}_{counter}{target.suffix}")
+    stem = target.stem.encode("utf-8")
+    counter = 0
+    while True:
+        tail = f"_{counter}{target.suffix}" if counter else target.suffix
+        short_stem = stem[:NAME_MAX_BYTES - len(tail.encode("utf-8"))].decode("utf-8", errors="ignore")
+        candidate = target.with_name(short_stem + tail)
+        if not os.path.lexists(candidate):
+            return candidate
         counter += 1
-    return candidate
 
 
 def _write_xattrs(path, attrs: dict[str, str]) -> None:

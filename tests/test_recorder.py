@@ -532,7 +532,24 @@ class TestRemuxRecording:
         assert [p.name for p in tmp_path.iterdir()] == [f"chan_{title.replace(' ', '_')}.mkv"]
 
 
+    def test_too_long_multibyte_name_is_truncated(self, recorder, tmp_path, monkeypatch):
+        """streamlink kürzt die .ts auf 255 Bytes, ein längeres filename_pattern scheiterte dann (ENAMETOOLONG)."""
+        prefix = "2026-09-23_20-00-00_chan_[Gaming]_"
+        title = "配信" * ((255 - len(prefix) - 3) // 6)
+        cfg = {"filename_pattern": "Twitch_{time:%Y-%m-%d_%H-%M-%S}_{channel}_{category}_{title}.mkv", "use_ionice": False}
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        for data in (b"first", b"second"):
+            (tmp_path / f"{prefix}{title}.ts").write_bytes(data)
+            recorder._remux_recording(tmp_path, "chan", cfg)
+
+        results = sorted(tmp_path.iterdir())
+        assert {p.suffix for p in results} == {".mkv"}
+        assert {p.read_bytes() for p in results} == {b"first", b"second"}
+
+
 class TestMonitorRecording:
+
 
     class FakeProc:
         def __init__(self):
