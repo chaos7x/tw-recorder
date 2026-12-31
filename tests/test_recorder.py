@@ -679,3 +679,73 @@ class TestSkipActive:
 
         assert recorder._skip_active("chan", "https://twitch.tv/chan", {}) is True
         assert skip.read_marker("chan")["stream_id"] == "1"
+
+
+class TestRecordLoop:
+    """record_loop() mit ersetztem Streamlink, Remux und Twitch-Abruf."""
+
+    URL = "https://twitch.tv/chan"
+
+    @pytest.fixture
+    def loop(self, recorder, config, tmp_path, monkeypatch):
+        """Startumgebung; jeder Test ersetzt nur, was ihn interessiert."""
+        import threading
+
+        cfg = {"sleep_interval": 0, "storage_dir": tmp_path, "split_on_title_change": False,
+               "title_check_interval": 0, "user_token": "", "webbrowser": True,
+               "filename_pattern": "{title}.mkv", "use_ionice": False}
+        monkeypatch.setattr(config, "load_config", lambda: dict(cfg))
+        monkeypatch.setattr(config, "SKIP_DIR", tmp_path / "skip")
+        monkeypatch.setattr(recorder.time, "sleep", lambda s: None)
+        monkeypatch.setattr(recorder, "check_stream_online", lambda url, cfg: True)
+        monkeypatch.setattr(recorder, "get_stream_info", lambda url, cfg: None)
+        stop_event = threading.Event()
+        # Sicherheitsnetz: kein Test darf in der Endlosschleife hängen bleiben
+        timer = threading.Timer(5, stop_event.set)
+        timer.start()
+        yield stop_event
+        timer.cancel()
+
+    def test_skip_does_not_delete_earlier_recording(self, recorder, skip, config, tmp_path, monkeypatch, loop):
+        """
+        Skip, bevor streamlink eine Datei angelegt hat: gelöscht wurde dann die
+        noch vorhandene .ts der vorigen Aufnahme (Remux kurz zuvor fehlgeschlagen).
+        """
+        config.SKIP_DIR.mkdir()
+        skip.write_marker("chan")
+        earlier = tmp_path / "chan" / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts"
+        earlier.parent.mkdir()
+        earlier.write_bytes(b"data")
+        monkeypatch.setattr(recorder, "_skip_active", lambda *a: False)
+        monkeypatch.setattr(recorder, "_start_streamlink", lambda *a: None)
+
+        def monitor(proc, url, channel, cfg, stop_event):
+            stop_event.set()
+            return recorder.SKIPPED, cfg
+
+        monkeypatch.setattr(recorder, "_monitor_recording", monitor)
+
+        recorder.record_loop(self.URL, "best", loop)
+
+        assert earlier.exists()
+
+    def test_own_recording_is_remuxed_even_if_last_write_is_old(self, recorder, tmp_path, monkeypatch, loop):
+        """Über 300s ohne Daten am Ende (Werbepause): die gerade beendete Aufnahme blieb sonst als .ts liegen."""
+        monkeypatch.setattr(recorder.subprocess, "run", fake_ffmpeg())
+
+        def start(*args):
+            ts_file = tmp_path / "chan" / "2026-09-23_20-00-00_chan_[Gaming]_Title.ts"
+            ts_file.write_bytes(b"data")
+            old = time.time() - 400
+            os.utime(ts_file, (old, old))
+
+        def monitor(proc, url, channel, cfg, stop_event):
+            stop_event.set()
+            return recorder.ENDED, cfg
+
+        monkeypatch.setattr(recorder, "_start_streamlink", start)
+        monkeypatch.setattr(recorder, "_monitor_recording", monitor)
+
+        recorder.record_loop(self.URL, "best", loop)
+
+        assert [p.name for p in (tmp_path / "chan").iterdir()] == ["Title.mkv"]

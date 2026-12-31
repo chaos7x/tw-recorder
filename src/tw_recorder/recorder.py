@@ -309,12 +309,21 @@ def _build_meta_title(channel: str, category: str, full_title: str, date_str: st
     return f"{prefix}{clean_title}{suffix}"
 
 
-def _latest_ts_file(out_dir, channel: str):
+def _latest_ts_file(out_dir, channel: str, known=None, only_new: bool = False):
     """
-    Neueste .ts-Datei in out_dir, sofern sie jünger als 300s ist (sonst
-    vermutlich von einem früheren Lauf); None, wenn es keine passende gibt.
+    Die .ts-Datei der gerade beendeten Aufnahme; None, wenn es keine gibt.
+    known sind die .ts-Dateien, die schon vor dem Start da waren: eine neue
+    Datei gehört sicher zu dieser Aufnahme, egal wie alt ihr letzter
+    Schreibzugriff ist (z.B. lange Werbepause am Ende). Ohne neue Datei zählt
+    (außer bei only_new) die neueste vorhandene, sofern jünger als 300s - so
+    bekommt ein eben fehlgeschlagener Remux noch einen zweiten Versuch.
     """
     ts_files = sorted(out_dir.glob("*.ts"), key=lambda f: f.stat().st_mtime, reverse=True)
+    new_files = [f for f in ts_files if f not in (known or ())]
+    if known is not None and new_files:
+        return new_files[0]
+    if only_new:
+        ts_files = new_files
     if not ts_files:
         logger.warning(
             f"Kein .ts-File für {channel} in {out_dir} gefunden - "
@@ -334,10 +343,15 @@ def _latest_ts_file(out_dir, channel: str):
     return latest_file
 
 
-def _discard_recording(out_dir, channel: str) -> None:
-    """Löscht den angefangenen .ts-Teil einer per --skip abgebrochenen Aufnahme."""
+def _discard_recording(out_dir, channel: str, known=None) -> None:
+    """
+    Löscht den angefangenen .ts-Teil einer per --skip abgebrochenen Aufnahme -
+    nie eine schon vorher vorhandene Datei (known), z.B. eine Aufnahme, deren
+    Remux kurz zuvor fehlgeschlagen ist.
+    """
     try:
-        latest_file = _latest_ts_file(out_dir, channel)
+        latest_file = _latest_ts_file(out_dir, channel, known, only_new=True)
+
         if latest_file is not None:
             latest_file.unlink(missing_ok=True)
             logger.info(f"🗑️ Abgebrochene Aufnahme verworfen: {latest_file.name}")
@@ -345,14 +359,14 @@ def _discard_recording(out_dir, channel: str) -> None:
         logger.warning(f"Konnte abgebrochene Aufnahme für {channel} nicht löschen: {e}")
 
 
-def _remux_recording(out_dir, channel: str, cfg: dict) -> None:
+def _remux_recording(out_dir, channel: str, cfg: dict, known=None) -> None:
     """
     Remuxt die zuletzt geschriebene .ts-Aufnahme von channel verlustfrei nach
     .mkv (Name laut filename_pattern), setzt Container-Tags und xattrs und
     löscht danach die .ts-Datei. Fehler werden nur geloggt.
     """
     try:
-        latest_file = _latest_ts_file(out_dir, channel)
+        latest_file = _latest_ts_file(out_dir, channel, known)
         if latest_file is None:
             return
 
@@ -621,6 +635,7 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
             outcome = ENDED
             try:
                 logger.info(f"🔴 Starte Aufzeichnung für Kanal: {channel}")
+                known_ts = set(out_dir.glob("*.ts"))
                 with config.streamlink_extra_args(cfg) as extra_args:
                     proc = _start_streamlink(url, quality, channel, _build_out_pattern(out_dir, channel), cfg, extra_args)
                     outcome, cfg = _monitor_recording(proc, url, channel, cfg, stop_event)
@@ -635,13 +650,14 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                     # Marker inzwischen per --unskip entfernt -> Teil lieber behalten
                     if marker is None or marker["keep"]:
                         logger.info(f"⏹️ Aufzeichnung für {channel} abgebrochen (Skip). Remuxe bisherigen Teil...")
-                        _remux_recording(out_dir, channel, cfg)
+                        _remux_recording(out_dir, channel, cfg, known_ts)
                     else:
-                        _discard_recording(out_dir, channel)
+                        _discard_recording(out_dir, channel, known_ts)
                 else:
                     logger.info(f"⏹️ Aufzeichnung beendet für Kanal: {channel}. Remuxe Datei...")
                     time.sleep(2)
-                    _remux_recording(out_dir, channel, cfg)
+                    _remux_recording(out_dir, channel, cfg, known_ts)
+
 
             except Exception as e:  # noqa: BLE001 - Top-Level-Boundary für den gesamten Aufnahme-Zyklus (Streamlink-Start, Monitoring, Remux); jeder Fehler hier darf den Überwachungs-Thread für diesen Kanal nicht dauerhaft beenden
                 logger.warning(f"Unerwarteter Fehler bei der Aufnahme für {channel}: {e}")
