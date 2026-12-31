@@ -12,6 +12,12 @@ SupplementaryGroups=media-pipeline
 ExecStart=/usr/bin/tw-recorder -D
 Restart=on-failure
 RestartSec=5
+# SIGTERM nur an tw-recorder selbst (beendet streamlink dann geordnet), nicht an
+# ein gerade laufendes ffmpeg: sonst bricht ein Stopp auch einen Remux ab, der
+# innerhalb der 10 s Stoppzeit noch fertig wuerde. Was danach noch laeuft,
+# beendet systemd per SIGKILL; die .ts wird dann spaeter nachgeholt.
+KillMode=mixed
+
 
 # --- Hardening ---
 # ReadWritePaths deckt genau das ab, was der Daemon tatsaechlich beschreibt:

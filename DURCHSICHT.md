@@ -40,7 +40,9 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert.
 - Dienst-Stop dauerte immer 10 s; Ausgabe-Pipe und beendeter Prozess blieben offen.
 - `--skip ""` endete mit Exit-Code 0. Ungültiges `HEALTH_STALE_SECONDS` und binäre Credentials-Datei stürzten ab.
 - init.d: zweites `start` startete einen zweiten Dämon, `restart` bei gestopptem Dienst startete nichts.
-- `docker run IMAGE -v` startete statt tw-recorder ein Programm namens `-v` (`entrypoint.sh`).
+- systemd-Unit: ein Dienst-Stopp brach auch einen fast fertigen Remux ab, weil das Signal an alle Prozesse ging. Jetzt `KillMode=mixed`.
+- `docker run IMAGE -v`
+ startete statt tw-recorder ein Programm namens `-v` (`entrypoint.sh`).
 
 ## Verdacht / offen (nicht geändert)
 
