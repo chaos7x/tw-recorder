@@ -644,9 +644,15 @@ def record_loop(url: str, quality: str, stop_event: threading.Event):
                 try:
                     lock_fd = open(lock_file, "a+")  # noqa: SIM115
                     fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
+                except OSError as e:
                     if lock_fd is not None and not lock_fd.closed:
                         lock_fd.close()
+                    # BlockingIOError = eine andere Instanz nimmt schon auf, alles
+                    # andere (keine Rechte, Platte voll) verhindert die Aufnahme
+                    if not isinstance(e, BlockingIOError) and str(e) != last_error:
+                        last_error = str(e)
+                        logger.warning(f"{channel} ist live, wird aber nicht aufgenommen - Lock-Datei nicht nutzbar: {e}")
+
                     time.sleep(sleep_interval)
                     continue
 

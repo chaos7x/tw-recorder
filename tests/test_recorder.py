@@ -792,6 +792,24 @@ class TestRecordLoop:
         assert len(calls) == 3
         assert caplog.text.count("Read-only file system") == 1
 
+    def test_unusable_lock_file_is_reported(self, recorder, tmp_path, monkeypatch, loop, caplog):
+        """z.B. root-eigene .record.lock nach manuellem Start: der Kanal wurde ohne jede Meldung nie aufgenommen."""
+        (tmp_path / "chan" / ".record.lock").mkdir(parents=True)  # nicht öffenbar, auch nicht für root
+        polls = []
+
+        def online(url, cfg):
+            polls.append(url)
+            if len(polls) == 3:
+                loop.set()
+            return True
+
+        monkeypatch.setattr(recorder, "check_stream_online", online)
+
+        with caplog.at_level("WARNING"):
+            recorder.record_loop(self.URL, "best", loop)
+
+        assert caplog.text.count("Lock-Datei nicht nutzbar") == 1
+
 
 class TestStopProcess:
     def test_killed_process_is_reaped(self, recorder):
