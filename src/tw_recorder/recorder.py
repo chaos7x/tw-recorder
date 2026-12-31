@@ -64,6 +64,9 @@ def _pump_subprocess_output(proc: subprocess.Popen, channel: str) -> None:
     except (OSError, ValueError):
         # Pipe kann geschlossen worden sein (z.B. proc.kill() während des Lesens) - unkritisch.
         pass
+    finally:
+        proc.stdout.close()
+
 
 
 def _parse_recorded_filename(full_stem: str, channel: str) -> tuple[str, str, str, str, str]:

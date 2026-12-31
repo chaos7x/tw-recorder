@@ -879,3 +879,10 @@ class TestStartStreamlink:
         finally:
             proc.kill()
             proc.wait()
+
+    def test_output_pipe_is_closed_at_process_end(self, recorder):
+        """Pro Aufnahme blieb eine Pipe offen, bis der Garbage Collector sie einsammelte."""
+        proc = subprocess.Popen(["echo", "x"], stdout=subprocess.PIPE, text=True)
+        recorder._pump_subprocess_output(proc, "chan")
+        assert proc.stdout.closed
+        proc.wait()
