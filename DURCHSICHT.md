@@ -32,6 +32,7 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert
 - Remux scheiterte bei Punkt im Titel (Pattern ohne Endung), zu langem Namen, `audio_only`, `{}` im Pattern.
 - Liegengebliebene `.ts` (Dienst-Stop, fehlgeschlagener Remux) wurden nie nachgeholt. Jetzt automatisch, sobald der Kanal offline ist (Entscheidung von Marc).
 - Eigene `.ts` mit über 300 s altem letzten Schreibzugriff wurde übergangen.
+- Liegengebliebene `.ts` mit Änderungsdatum in der Zukunft (Uhr ging vor) wurde nicht nachgeholt (1.10.1).
 - Nicht lesbarer Skip-Marker: Aufnahme startete und stoppte endlos.
 
 ### Falsches Ergebnis
@@ -39,6 +40,7 @@ Jeder behobene Fehler hat einen Test, der mit dem alten Code scheitert
 - Titel-Split fiel für den ganzen Stream aus, wenn die erste Abfrage scheiterte.
 - TITLE-Tag über 95 Zeichen bei langer Kategorie.
 - Dienst-Stop dauerte immer 10 s; Ausgabe-Pipe und beendeter Prozess blieben offen.
+- Heartbeat aus der Zukunft (Uhr zurückgestellt) galt als gesund, auch bei totem Dämon (1.10.1).
 - `--skip ""` endete mit Exit-Code 0. Ungültiges `HEALTH_STALE_SECONDS` und binäre Credentials-Datei stürzten ab.
 - init.d: zweites `start` startete einen zweiten Dämon, `restart` bei gestopptem Dienst startete nichts.
 - systemd-Unit: ein Dienst-Stopp brach auch einen fast fertigen Remux ab, weil das Signal an alle Prozesse ging. Jetzt `KillMode=mixed`.
