@@ -238,8 +238,9 @@ def load_config():
     # except unten würde so einen Fall nie sehen, die Datei würde ohne jede
     # Warnung einfach ignoriert. Mit dem eigenen open() landet ein
     # Berechtigungsfehler dagegen in unserem eigenen except.
-    read_errors = False
+    read_errors = CONF_D_DIR.is_dir() and not os.access(CONF_D_DIR, os.R_OK | os.X_OK)
     for f in config_files:
+
         try:
             with open(f, encoding="utf-8") as fp:
                 config.read_file(fp, source=str(f))

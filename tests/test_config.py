@@ -355,7 +355,18 @@ class TestParseStreamers:
             "https://twitch.tv/a": "720p", "https://twitch.tv/b": "720p", "https://twitch.tv/c": "worst",
         }
 
+    def test_inaccessible_conf_d_counts_as_read_error(self, config, tmp_path, monkeypatch):
+        """Kanäle aus einem gesperrten conf.d sind nicht entfernt worden (siehe sync_processes())."""
+        conf_d = tmp_path / "conf.d"
+        conf_d.mkdir()
+        monkeypatch.setattr(config, "CONFIG_FILE", _write_main_config(tmp_path, "[channels]\na\n"))
+        monkeypatch.setattr(config, "CONF_D_DIR", conf_d)
+        assert config.load_config()["read_errors"] is False
+        monkeypatch.setattr(config.os, "access", lambda *a: False)
+        assert config.load_config()["read_errors"] is True
+
     def test_no_channels_section_returns_empty_dict(
+
 self, daemon, config, tmp_path, monkeypatch):
         conf_d = tmp_path / "conf.d"
         conf_d.mkdir()
